@@ -1,0 +1,8 @@
+title = "UniFi Automation"
+[extend]
+useDefault = true
+
+[[rules]]
+id = "unifi-private-settings"
+description = "Nonempty UniFi credential or site identifier"
+regex = '''(?im)^[ \t]*(?:export[ \t]+)?UNIFI_(?:API_KEY|SITE_ID)[ \t]*=[ \t]*[^\s#]+'''
