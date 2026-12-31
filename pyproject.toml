@@ -1,0 +1,76 @@
+[project]
+name = "unifi-automation"
+version = "0.1.0"
+description = "Declarative firewall policy management and automation for UniFi Network."
+readme = "README.md"
+requires-python = ">=3.12"
+dependencies = [
+    "httpx>=0.28",
+    "pydantic>=2.10",
+    "pydantic-settings>=2.7",
+    "pyyaml>=6.0",
+    "typer>=0.15",
+    "rich>=13.9",
+]
+
+[project.scripts]
+unifi-firewall = "unifi_firewall.cli:main"
+
+[build-system]
+requires = ["hatchling"]
+build-backend = "hatchling.build"
+
+[tool.hatch.build.targets.wheel]
+packages = ["src/unifi_firewall"]
+
+[dependency-groups]
+dev = [
+    "pytest>=8.3",
+    "pytest-cov>=6.0",
+    "ruff>=0.9",
+    "pyright>=1.1",
+    "types-pyyaml>=6.0",
+    "respx>=0.22",
+]
+
+[tool.ruff]
+target-version = "py312"
+line-length = 88
+src = ["src", "tests"]
+
+[tool.ruff.lint]
+select = [
+    "E",
+    "F",
+    "I",
+    "B",
+    "UP",
+    "SIM",
+]
+
+[tool.ruff.format]
+quote-style = "double"
+indent-style = "space"
+line-ending = "lf"
+
+[tool.pyright]
+include = ["src", "tests"]
+pythonVersion = "3.12"
+typeCheckingMode = "strict"
+venvPath = "."
+venv = ".venv"
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+addopts = "-ra --strict-markers"
+markers = [
+    "integration: tests requiring external service interaction",
+]
+
+[tool.coverage.run]
+branch = true
+source = ["unifi_firewall"]
+
+[tool.coverage.report]
+show_missing = true
+skip_covered = false

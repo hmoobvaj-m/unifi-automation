@@ -1,0 +1,87 @@
+# Private infrastructure configuration
+/config/
+/secrets/
+/private/
+/local/
+
+# Environment variables
+.env
+.env.*
+!/.env.example
+.envrc
+
+# Credentials and certificates
+*.key
+*.pem
+*.p12
+*.pfx
+*.jks
+*.keystore
+*.kdbx
+credentials.json
+secrets.yaml
+secrets.yml
+secrets.json
+
+# UniFi controller data
+/backups/
+/exports/
+/inventory/
+/reports/
+/plans/
+/snapshots/
+/state/
+/logs/
+/artifacts/
+
+*.unf
+*.unifi
+*.backup
+*.bak
+*.dump
+*.pcap
+*.pcapng
+*.har
+
+# Local databases
+*.db
+*.sqlite
+*.sqlite3
+
+# Python
+__pycache__/
+*.py[cod]
+*.egg-info/
+build/
+dist/
+
+# Virtual environments
+.venv/
+venv/
+
+# Testing and coverage
+.pytest_cache/
+.coverage
+.coverage.*
+htmlcov/
+coverage.xml
+
+# Static analysis
+.ruff_cache/
+.pyright/
+.mypy_cache/
+
+# Editor configuration
+.idea/
+.vscode/
+*.swp
+*.swo
+*~
+
+# Logging
+*.log
+
+# Operating system
+.DS_Store
+Thumbs.db
+desktop.ini
