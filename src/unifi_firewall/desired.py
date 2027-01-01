@@ -55,6 +55,13 @@ class Policy(Model, frozen=True):
     position: Literal["before", "after"]
     order: int = Field(ge=1)
     enabled: bool = True
+    adopt_id: (
+        Annotated[
+            str,
+            Field(pattern=r"^[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}$"),
+        ]
+        | None
+    ) = None
 
 
 class Reference(Model, frozen=True):
@@ -133,6 +140,7 @@ def compile_config(root: Path) -> Desired:
         [x.name for x in lists],
         [t.name for t in templates],
         [p.name for p in rows],
+        [p.adopt_id for p in rows if p.adopt_id is not None],
     ):
         if len(set(names)) != len(names):
             raise ValueError("Duplicate name")

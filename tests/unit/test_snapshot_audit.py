@@ -9,11 +9,13 @@ import pytest
 from unifi_firewall.analysis import analyze
 from unifi_firewall.cli import main, report
 from unifi_firewall.client import Site
+from unifi_firewall.desired import Desired, Policy, Rule, Template
 from unifi_firewall.models.matching import PortList
 from unifi_firewall.models.network import Network
 from unifi_firewall.models.policy import FirewallPolicy
 from unifi_firewall.models.zone import FirewallZone
 from unifi_firewall.ordering import PolicyOrder
+from unifi_firewall.reconcile import reconcile
 from unifi_firewall.snapshot import Snapshot
 from unifi_firewall.snapshot_audit import audit_snapshot
 
@@ -370,3 +372,135 @@ def test_cli(capsys: pytest.CaptureFixture[str]) -> None:
             main(["inventory", "--fail-on-review"])
 
         assert err.value.code == 2
+
+
+def test_reconcile() -> None:
+    s = sample()
+
+    x = s.policies[0]
+
+    z = s.zones[1].model_copy(update={"name": "Target"})
+
+    y = x.model_copy(
+        update={
+            "source": x.source.model_copy(
+                update={
+                    "traffic_filter": None,
+                    "filters": None,
+                }
+            )
+        }
+    )
+
+    good = replace(
+        s,
+        zones=(s.zones[0], z),
+        policies=(y,),
+    )
+
+    cfg = Desired(
+        zones=("Demo", "Target"),
+        lists=(),
+        templates=(),
+        rules=(),
+    )
+
+    assert (
+        reconcile(
+            cfg,
+            good,
+        )["summary"]["unmanaged"]
+        == 1
+    )
+
+    with pytest.raises(ValueError):
+        reconcile(cfg, replace(s, orders=()))
+
+    t = Template(
+        name="Web",
+        action="ALLOW",
+    )
+
+    row = Policy(
+        name="Demo",
+        source="Demo",
+        destination="Target",
+        position="before",
+        order=1,
+        template="Web",
+        adopt_id=str(p),
+    )
+
+    def check(
+        policy: Policy,
+        snap: Snapshot,
+        kind: str,
+        settings: Template = t,
+    ) -> None:
+        rule = Rule(
+            policy=policy,
+            settings=settings,
+        )
+
+        data = cfg.model_copy(update={"rules": (rule,)})
+
+        assert (
+            reconcile(
+                data,
+                snap,
+            )["comparison"][kind]
+            == 1
+        )
+
+    check(row, good, "matching")
+
+    check(row, s, "unresolved")
+
+    check(
+        row.model_copy(update={"adopt_id": None}),
+        good,
+        "collision",
+    )
+
+    check(
+        row.model_copy(
+            update={
+                "adopt_id": None,
+                "name": "Other",
+            }
+        ),
+        good,
+        "missing",
+    )
+
+    check(
+        row.model_copy(update={"adopt_id": str(n)}),
+        good,
+        "invalid_binding",
+    )
+
+    check(
+        row.model_copy(update={"position": "after"}),
+        good,
+        "changed",
+    )
+
+    check(
+        row,
+        good,
+        "changed",
+        Template(
+            name="Web",
+            action="BLOCK",
+            protocol="TCP",
+        ),
+    )
+
+    check(
+        row,
+        replace(
+            good,
+            policies=(y.model_copy(update={"states": ("NEW",)}),),
+        ),
+        "unsupported",
+    )
