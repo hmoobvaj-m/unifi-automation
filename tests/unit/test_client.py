@@ -479,3 +479,64 @@ def test_invalid_matching_address(kind: str, value: object) -> None:
                 },
             ).content
         )
+
+
+@pytest.mark.parametrize(
+    "case",
+    [
+        "empty",
+        "before",
+        "after",
+        "split",
+        "missing",
+        "invalid",
+    ],
+)
+def test_policy_order(settings: Settings, case: str) -> None:
+    site, src, dst, a, b = [UUID(int=i) for i in range(1, 6)]
+
+    before = [str(a)] if case in ("before", "split") else []
+    after = [str(b)] if case in ("after", "split") else []
+
+    def handle(request: httpx.Request) -> httpx.Response:
+        assert request.method == "GET"
+
+        assert request.url.path == (
+            f"/proxy/network/integration/v1/sites/{site}/firewall/policies/ordering"
+        )
+
+        assert dict(request.url.params) == {
+            "sourceFirewallZoneId": str(src),
+            "destinationFirewallZoneId": str(dst),
+        }
+
+        data = {
+            "beforeSystemDefined": before,
+            "afterSystemDefined": after,
+        }
+
+        if case == "missing":
+            del data["afterSystemDefined"]
+
+        if case == "invalid":
+            data["beforeSystemDefined"] = ["invalid"]
+
+        return httpx.Response(
+            200,
+            json={
+                "orderedFirewallPolicyIds": data,
+            },
+        )
+
+    with UniFiClient(settings, transport=httpx.MockTransport(handle)) as client:
+        if case in ("missing", "invalid"):
+            with pytest.raises(ControllerResponseError):
+                client.get_policy_order(site, src, dst)
+
+            return
+
+        order = client.get_policy_order(str(site), src, dst)
+
+        assert order.before == tuple(map(UUID, before))
+        assert order.after == tuple(map(UUID, after))
+        assert str(a) not in repr(order)

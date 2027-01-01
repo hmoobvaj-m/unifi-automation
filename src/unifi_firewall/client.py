@@ -16,6 +16,7 @@ from .models.matching import MatchingList
 from .models.network import Network
 from .models.policy import FirewallPolicy
 from .models.zone import FirewallZone
+from .ordering import PolicyOrder
 from .tls import tls_context
 
 
@@ -81,11 +82,16 @@ class UniFiClient:
     def _page[
         T: Site | Network | FirewallZone | ResourceRef | FirewallPolicy | MatchingList
     ](self, path: str, offset: int, schema: type[Page[T]]) -> Page[T]:
+        return self._get(path, {"offset": offset, "limit": 25}, schema)
+
+    def _get[R: BaseModel](
+        self, path: str, params: dict[str, str | int], schema: type[R]
+    ) -> R:
         error: ControllerError
         try:
             response = self._http.get(
                 path,
-                params={"offset": offset, "limit": 25},
+                params=params,
                 extensions=self._extensions,
             )
         except httpx.TimeoutException:
@@ -168,3 +174,17 @@ class UniFiClient:
     def list_traffic_matching_lists(self, site_id: UUID | str) -> list[MatchingList]:
         site = UUID(str(site_id))
         return self._collect(f"sites/{site}/traffic-matching-lists", Page[MatchingList])
+
+    def get_policy_order(
+        self, site_id: UUID | str, source: UUID, destination: UUID
+    ) -> PolicyOrder:
+        site = UUID(str(site_id))
+
+        return self._get(
+            f"sites/{site}/firewall/policies/ordering",
+            {
+                "sourceFirewallZoneId": str(source),
+                "destinationFirewallZoneId": str(destination),
+            },
+            PolicyOrder,
+        )
