@@ -2,6 +2,8 @@ from uuid import UUID
 
 from pydantic import BaseModel, Field, StrictBool, StrictInt
 
+from .matching import MatchingFilters
+
 
 class PolicyMetadata(BaseModel, frozen=True):
     origin: str = Field(min_length=1)
@@ -18,6 +20,12 @@ class PolicyAction(BaseModel, frozen=True):
 class PolicyEndpoint(BaseModel, frozen=True):
     zone_id: UUID = Field(
         alias="zoneId",
+        repr=False,
+    )
+    filters: MatchingFilters | None = Field(
+        None,
+        validation_alias="trafficFilter",
+        exclude=True,
         repr=False,
     )
     traffic_filter: dict[str, object] | None = Field(

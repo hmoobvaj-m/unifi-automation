@@ -4,6 +4,7 @@ from uuid import UUID
 
 import httpx
 import pytest
+from pydantic import ValidationError
 
 from unifi_firewall.client import UniFiClient
 from unifi_firewall.config import Settings, load_settings
@@ -13,6 +14,7 @@ from unifi_firewall.exceptions import (
     ControllerError,
     ControllerResponseError,
 )
+from unifi_firewall.models.matching import AddressList
 
 
 @pytest.fixture
@@ -370,3 +372,110 @@ def test_policy_inventory(settings: Settings, case: str) -> None:
         assert a.scope.ip_version == "IPV4"
         assert a.action.allow_return_traffic is False
         assert "Private demo" not in repr(a)
+
+
+def test_matching_lists(settings: Settings) -> None:
+    site = UUID(int=1)
+
+    def handle(request: httpx.Request) -> httpx.Response:
+        assert request.method == "GET"
+
+        assert request.url.path == (
+            f"/proxy/network/integration/v1/sites/{site}/traffic-matching-lists"
+        )
+
+        i = int(request.url.params["offset"])
+
+        entries = [
+            [],
+            [
+                {"type": "IP_ADDRESS", "value": "192.0.2.1"},
+                {"type": "SUBNET", "value": "192.0.2.0/24"},
+            ],
+            [
+                {"type": "PORT_NUMBER", "value": 443},
+            ],
+        ]
+
+        row = {
+            "id": str(UUID(int=i + 1)),
+            "name": "Private demo",
+            "type": "PORTS" if i == 2 else "IPV4_ADDRESSES",
+            "items": entries[i],
+        }
+
+        return httpx.Response(
+            200,
+            json={
+                "offset": i,
+                "totalCount": 3,
+                "data": [row],
+            },
+        )
+
+    with UniFiClient(settings, transport=httpx.MockTransport(handle)) as client:
+        a, b, c = client.list_traffic_matching_lists(str(site))
+
+    assert a.items == ()
+    assert [str(x.value) for x in b.items] == [
+        "192.0.2.1",
+        "192.0.2.0/24",
+    ]
+    assert c.items[0].value == 443
+
+    assert "Private demo" not in repr(b)
+    assert "192.0.2" not in repr(b.items)
+
+
+@pytest.mark.parametrize("value", [True, "443", 0, 65536, -1])
+def test_invalid_matching_port(settings: Settings, value: object) -> None:
+    def handle(request: httpx.Request) -> httpx.Response:
+        row = {
+            "id": str(UUID(int=2)),
+            "name": "Demo",
+            "type": "PORTS",
+            "items": [
+                {"type": "PORT_NUMBER", "value": value},
+            ],
+        }
+
+        return httpx.Response(
+            200,
+            json={
+                "offset": 0,
+                "totalCount": 1,
+                "data": [row],
+            },
+        )
+
+    with (
+        UniFiClient(settings, transport=httpx.MockTransport(handle)) as client,
+        pytest.raises(ControllerResponseError),
+    ):
+        client.list_traffic_matching_lists(UUID(int=1))
+
+
+@pytest.mark.parametrize(
+    "kind,value",
+    [
+        ("IP_ADDRESS", "2001:db8::1"),
+        ("IP_ADDRESS", 123),
+        ("SUBNET", "192.0.2.0/33"),
+        ("UNKNOWN", "192.0.2.1"),
+    ],
+)
+def test_invalid_matching_address(kind: str, value: object) -> None:
+    with pytest.raises(ValidationError):
+        AddressList.model_validate_json(
+            httpx.Response(
+                200,
+                json={
+                    "id": str(UUID(int=1)),
+                    "name": "Demo",
+                    "type": "IPV4_ADDRESSES",
+                    "items": [
+                        {"type": kind, "value": value},
+                    ],
+                },
+            ).content
+        )
