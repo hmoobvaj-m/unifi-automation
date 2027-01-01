@@ -13,6 +13,7 @@ from .exceptions import (
     ControllerResponseError,
 )
 from .models.network import Network
+from .models.policy import FirewallPolicy
 from .models.zone import FirewallZone
 from .tls import tls_context
 
@@ -26,7 +27,7 @@ class Site(BaseModel, frozen=True):
     name: str = Field(repr=False)
 
 
-class Page[T: (Site, Network, FirewallZone, ResourceRef)](BaseModel):
+class Page[T: (Site, Network, FirewallZone, ResourceRef, FirewallPolicy)](BaseModel):
     data: list[T]
     count: int | None = Field(None, ge=0, strict=True)
     offset: int = Field(ge=0, strict=True)
@@ -74,7 +75,7 @@ class UniFiClient:
     def close(self) -> None:
         self._http.close()
 
-    def _page[T: (Site, Network, FirewallZone, ResourceRef)](
+    def _page[T: (Site, Network, FirewallZone, ResourceRef, FirewallPolicy)](
         self, path: str, offset: int, schema: type[Page[T]]
     ) -> Page[T]:
         error: ControllerError
@@ -100,7 +101,7 @@ class UniFiClient:
                 error = ControllerResponseError("Invalid inventory response")
         raise error
 
-    def _collect[T: (Site, Network, FirewallZone, ResourceRef)](
+    def _collect[T: (Site, Network, FirewallZone, ResourceRef, FirewallPolicy)](
         self, path: str, schema: type[Page[T]]
     ) -> list[T]:
         rows: list[T] = []
@@ -156,3 +157,7 @@ class UniFiClient:
             }
             for kind, path in paths.items()
         }
+
+    def list_firewall_policies(self, site_id: UUID | str) -> list[FirewallPolicy]:
+        site = UUID(str(site_id))
+        return self._collect(f"sites/{site}/firewall/policies", Page[FirewallPolicy])

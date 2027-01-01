@@ -286,3 +286,87 @@ def test_zone_resources(settings: Settings) -> None:
             "vpn_server": {UUID(int=3)},
             "tunnel": set(),
         }
+
+
+@pytest.mark.parametrize("case", ["valid", "zone", "enabled", "scope", "states"])
+def test_policy_inventory(settings: Settings, case: str) -> None:
+    site = UUID(int=100)
+
+    def handle(request: httpx.Request) -> httpx.Response:
+        assert request.method == "GET"
+
+        assert request.url.path == (
+            f"/proxy/network/integration/v1/sites/{site}/firewall/policies"
+        )
+
+        i = int(request.url.params["offset"])
+
+        row: dict[str, object] = {
+            "id": str(UUID(int=i + 1)),
+            "name": "Private demo",
+            "index": i,
+            "enabled": True,
+            "metadata": {
+                "origin": "FUTURE_ORIGIN",
+            },
+            "action": {
+                "type": "ALLOW",
+                "allowReturnTraffic": False,
+            },
+            "source": {
+                "zoneId": str(UUID(int=10)),
+                "trafficFilter": {
+                    "type": "DEMO",
+                },
+            },
+            "destination": {
+                "zoneId": str(UUID(int=11)),
+            },
+            "ipProtocolScope": {
+                "ipVersion": "IPV4",
+            },
+            "loggingEnabled": False,
+            "reportFlowEnabled": True,
+        }
+
+        if i == 0:
+            row["connectionStateFilter"] = ["NEW"]
+
+        if case == "zone":
+            row["destination"] = {"zoneId": "bad"}
+
+        if case == "enabled":
+            row["enabled"] = 1
+
+        if case == "scope":
+            row["ipProtocolScope"] = {}
+
+        if case == "states":
+            row["connectionStateFilter"] = "NEW"
+
+        return httpx.Response(
+            200,
+            json={
+                "offset": i,
+                "count": 1,
+                "totalCount": 2,
+                "data": [row],
+            },
+        )
+
+    with UniFiClient(settings, transport=httpx.MockTransport(handle)) as client:
+        if case != "valid":
+            with pytest.raises(ControllerResponseError):
+                client.list_firewall_policies(site)
+
+            return
+
+        a, b = client.list_firewall_policies(str(site))
+
+        assert a.states == ("NEW",) and b.states is None
+        assert a.metadata.origin == "FUTURE_ORIGIN"
+        assert a.source.traffic_filter == {"type": "DEMO"}
+        assert a.destination.zone_id == UUID(int=11)
+        assert a.scope.ip_version == "IPV4"
+        assert a.action.allow_return_traffic is False
+        assert "Private demo" not in repr(a)
