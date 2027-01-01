@@ -1,0 +1,199 @@
+"""Compile local declarations without controller access."""
+
+from collections.abc import Hashable
+from pathlib import Path
+from typing import Annotated, Literal
+
+import yaml
+from pydantic import BaseModel, Field
+
+type Name = Annotated[
+    str,
+    Field(min_length=1, pattern=r"^\S(.*\S)?$"),
+]
+
+
+class Loader(yaml.SafeLoader):
+    def construct_mapping(
+        self,
+        node: yaml.MappingNode,
+        deep: bool = False,
+    ) -> dict[Hashable, object]:
+        result = super().construct_mapping(node, deep)
+
+        if len(result) != len(node.value):
+            raise ValueError("Duplicate YAML key")
+
+        return result
+
+
+class Model(
+    BaseModel,
+    frozen=True,
+    strict=True,
+    extra="forbid",
+    hide_input_in_errors=True,
+):
+    pass
+
+
+class Template(Model, frozen=True):
+    name: Name
+    action: Literal["ALLOW", "BLOCK"]
+    protocol: Literal["ANY", "TCP", "UDP"] = "ANY"
+    source_list: Name | None = None
+    destination_list: Name | None = None
+    ports: Name | None = None
+    logging: bool = False
+
+
+class Policy(Model, frozen=True):
+    name: Name
+    source: Name
+    destination: Name
+    template: Name
+    position: Literal["before", "after"]
+    order: int = Field(ge=1)
+    enabled: bool = True
+
+
+class Reference(Model, frozen=True):
+    name: Name
+    kind: Literal["PORTS", "IPV4_ADDRESSES"]
+
+
+class Zones(Model, frozen=True):
+    zones: list[Name]
+
+
+class Lists(Model, frozen=True):
+    network_lists: list[Reference]
+
+
+class Templates(Model, frozen=True):
+    templates: list[Template]
+
+
+class Policies(Model, frozen=True):
+    policies: list[Policy]
+
+
+class Rule(Model, frozen=True):
+    policy: Policy
+    settings: Template
+
+
+class Desired(Model, frozen=True):
+    zones: tuple[str, ...]
+    lists: tuple[Reference, ...]
+    templates: tuple[Template, ...]
+    rules: tuple[Rule, ...]
+
+
+def read[T: Model](path: Path, schema: type[T]) -> T:
+    raw = path.read_text(encoding="utf-8")
+
+    if any(
+        isinstance(
+            token,
+            (yaml.tokens.AliasToken, yaml.tokens.AnchorToken),
+        )
+        for token in yaml.scan(raw)
+    ):
+        raise ValueError("YAML aliases and anchors unsupported")
+
+    return schema.model_validate(yaml.load(raw, Loader=Loader))
+
+
+def compile_config(root: Path) -> Desired:
+    zones = read(root / "zones.yaml", Zones).zones
+
+    lists = read(
+        root / "network-lists.yaml",
+        Lists,
+    ).network_lists
+
+    templates = read(
+        root / "templates.yaml",
+        Templates,
+    ).templates
+
+    paths = sorted((root / "policies").glob("*.yaml"))
+
+    if not paths:
+        raise ValueError("Missing policy files")
+
+    rows = [p for path in paths for p in read(path, Policies).policies]
+
+    refs = {x.name: x.kind for x in lists}
+    lookup = {t.name: t for t in templates}
+
+    for names in (
+        zones,
+        [x.name for x in lists],
+        [t.name for t in templates],
+        [p.name for p in rows],
+    ):
+        if len(set(names)) != len(names):
+            raise ValueError("Duplicate name")
+
+    for t in templates:
+        for ref in (
+            t.source_list,
+            t.destination_list,
+        ):
+            if ref is not None and refs.get(ref) != "IPV4_ADDRESSES":
+                raise ValueError("Invalid address reference")
+
+        if t.ports is not None and (
+            refs.get(t.ports) != "PORTS" or t.protocol == "ANY"
+        ):
+            raise ValueError("Invalid port reference or protocol")
+
+    ordered: dict[
+        tuple[str, str, bool, int],
+        Rule,
+    ] = {}
+
+    seen: set[tuple[object, ...]] = set()
+
+    for p in rows:
+        if not {p.source, p.destination} <= set(zones) or p.template not in lookup:
+            raise ValueError("Unknown zone or template")
+
+        key = (
+            p.source,
+            p.destination,
+            p.position == "after",
+            p.order,
+        )
+
+        t = lookup[p.template]
+
+        signature = (
+            *key[:3],
+            p.enabled,
+            t.action,
+            t.protocol,
+            t.source_list,
+            t.destination_list,
+            t.ports,
+            t.logging,
+        )
+
+        if key in ordered or signature in seen:
+            raise ValueError("Order collision or duplicate rule")
+
+        seen.add(signature)
+
+        ordered[key] = Rule(
+            policy=p,
+            settings=t,
+        )
+
+    return Desired(
+        zones=tuple(zones),
+        lists=tuple(lists),
+        templates=tuple(templates),
+        rules=tuple(ordered[k] for k in sorted(ordered)),
+    )

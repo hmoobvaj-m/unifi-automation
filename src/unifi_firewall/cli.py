@@ -4,10 +4,12 @@ import argparse
 import json
 import sys
 from collections import Counter
+from pathlib import Path
 
 from .analysis import analyze
 from .client import UniFiClient
 from .config import load_settings
+from .desired import compile_config
 from .snapshot import Snapshot, collect_snapshot
 from .snapshot_audit import audit_snapshot
 
@@ -55,7 +57,7 @@ def main(argv: list[str] | None = None) -> int:
 
     parser.add_argument(
         "command",
-        choices=["inventory", "audit"],
+        choices=["inventory", "audit", "validate"],
     )
 
     parser.add_argument(
@@ -70,27 +72,49 @@ def main(argv: list[str] | None = None) -> int:
         help="Exit 3 for review findings",
     )
 
+    parser.add_argument(
+        "--config",
+        type=Path,
+        help="Directory for offline validation",
+    )
+
     args = parser.parse_args(argv)
+
+    if args.config is not None and args.command != "validate":
+        parser.error("--config requires validate")
 
     if args.fail_on_review and args.command != "audit":
         parser.error("--fail-on-review requires audit")
 
     try:
-        settings = load_settings()
+        if args.command == "validate":
+            cfg = compile_config(args.config or Path("config"))
 
-        if not (settings.site_id and settings.verify_ssl and settings.dry_run):
-            raise ValueError("Unsafe settings")
+            data = {
+                "validated": {
+                    "zones": len(cfg.zones),
+                    "lists": len(cfg.lists),
+                    "templates": len(cfg.templates),
+                    "policies": len(cfg.rules),
+                }
+            }
 
-        with UniFiClient(settings) as client:
-            snapshot = collect_snapshot(
-                client,
-                settings.site_id,
+        else:
+            settings = load_settings()
+
+            if not (settings.site_id and settings.verify_ssl and settings.dry_run):
+                raise ValueError("Unsafe settings")
+
+            with UniFiClient(settings) as client:
+                snapshot = collect_snapshot(
+                    client,
+                    settings.site_id,
+                )
+
+            data = report(
+                snapshot,
+                args.command == "audit",
             )
-
-        data = report(
-            snapshot,
-            args.command == "audit",
-        )
 
     except Exception as exc:
         print(
