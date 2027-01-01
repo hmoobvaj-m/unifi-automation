@@ -13,7 +13,12 @@ from .exceptions import (
     ControllerResponseError,
 )
 from .models.network import Network
+from .models.zone import FirewallZone
 from .tls import tls_context
+
+
+class ResourceRef(BaseModel, frozen=True):
+    id: UUID = Field(repr=False)
 
 
 class Site(BaseModel, frozen=True):
@@ -21,7 +26,7 @@ class Site(BaseModel, frozen=True):
     name: str = Field(repr=False)
 
 
-class Page[T: (Site, Network)](BaseModel):
+class Page[T: (Site, Network, FirewallZone, ResourceRef)](BaseModel):
     data: list[T]
     count: int | None = Field(None, ge=0, strict=True)
     offset: int = Field(ge=0, strict=True)
@@ -69,7 +74,7 @@ class UniFiClient:
     def close(self) -> None:
         self._http.close()
 
-    def _page[T: (Site, Network)](
+    def _page[T: (Site, Network, FirewallZone, ResourceRef)](
         self, path: str, offset: int, schema: type[Page[T]]
     ) -> Page[T]:
         error: ControllerError
@@ -95,7 +100,9 @@ class UniFiClient:
                 error = ControllerResponseError("Invalid inventory response")
         raise error
 
-    def _collect[T: (Site, Network)](self, path: str, schema: type[Page[T]]) -> list[T]:
+    def _collect[T: (Site, Network, FirewallZone, ResourceRef)](
+        self, path: str, schema: type[Page[T]]
+    ) -> list[T]:
         rows: list[T] = []
         seen: set[UUID] = set()
         total: int | None = None
@@ -125,3 +132,27 @@ class UniFiClient:
     def list_networks(self, site_id: UUID | str) -> list[Network]:
         site_id = UUID(str(site_id))
         return self._collect(f"sites/{site_id}/networks", Page[Network])
+
+    def list_firewall_zones(self, site_id: UUID | str) -> list[FirewallZone]:
+        site_id = UUID(str(site_id))
+        return self._collect(f"sites/{site_id}/firewall/zones", Page[FirewallZone])
+
+    def zone_resource_ids(self, site_id: UUID | str) -> dict[str, set[UUID]]:
+        site = UUID(str(site_id))
+
+        paths = {
+            "wan": "wans",
+            "vpn_server": "vpn/servers",
+            "tunnel": "vpn/site-to-site-tunnels",
+        }
+
+        return {
+            kind: {
+                row.id
+                for row in self._collect(
+                    f"sites/{site}/{path}",
+                    Page[ResourceRef],
+                )
+            }
+            for kind, path in paths.items()
+        }
