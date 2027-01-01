@@ -12,6 +12,7 @@ from .exceptions import (
     ControllerError,
     ControllerResponseError,
 )
+from .models.network import Network
 from .tls import tls_context
 
 
@@ -20,10 +21,14 @@ class Site(BaseModel, frozen=True):
     name: str = Field(repr=False)
 
 
-class SitePage(BaseModel):
-    data: list[Site]
+class Page[T: (Site, Network)](BaseModel):
+    data: list[T]
+    count: int | None = Field(None, ge=0, strict=True)
     offset: int = Field(ge=0, strict=True)
     total_count: int = Field(alias="totalCount", ge=0, strict=True)
+
+
+SitePage = Page[Site]
 
 
 class UniFiClient:
@@ -64,11 +69,13 @@ class UniFiClient:
     def close(self) -> None:
         self._http.close()
 
-    def _page(self, offset: int) -> SitePage:
+    def _page[T: (Site, Network)](
+        self, path: str, offset: int, schema: type[Page[T]]
+    ) -> Page[T]:
         error: ControllerError
         try:
             response = self._http.get(
-                "sites",
+                path,
                 params={"offset": offset, "limit": 25},
                 extensions=self._extensions,
             )
@@ -83,30 +90,38 @@ class UniFiClient:
             if status != 200:
                 raise ControllerResponseError(f"Controller returned HTTP {status}")
             try:
-                return SitePage.model_validate_json(response.content)
+                return schema.model_validate_json(response.content)
             except ValidationError:
-                error = ControllerResponseError("Invalid site response")
+                error = ControllerResponseError("Invalid inventory response")
         raise error
 
-    def list_sites(self) -> list[Site]:
-        sites: list[Site] = []
+    def _collect[T: (Site, Network)](self, path: str, schema: type[Page[T]]) -> list[T]:
+        rows: list[T] = []
         seen: set[UUID] = set()
         total: int | None = None
         while True:
-            page = self._page(len(sites))
+            page = self._page(path, len(rows), schema)
             if (
                 (total is not None and total != page.total_count)
-                or page.offset != len(sites)
-                or len(sites) + len(page.data) > page.total_count
+                or page.offset != len(rows)
+                or (page.count is not None and page.count != len(page.data))
+                or len(rows) + len(page.data) > page.total_count
             ):
-                raise ControllerResponseError("Inconsistent site page")
+                raise ControllerResponseError("Inconsistent inventory page")
             total = page.total_count
-            for site in page.data:
-                if site.id in seen:
-                    raise ControllerResponseError("Duplicate site")
-                seen.add(site.id)
-                sites.append(site)
-            if len(sites) == page.total_count:
-                return sites
+            for row in page.data:
+                if row.id in seen:
+                    raise ControllerResponseError("Duplicate inventory ID")
+                seen.add(row.id)
+                rows.append(row)
+            if len(rows) == total:
+                return rows
             if not page.data:
-                raise ControllerResponseError("Incomplete site list")
+                raise ControllerResponseError("Incomplete inventory")
+
+    def list_sites(self) -> list[Site]:
+        return self._collect("sites", SitePage)
+
+    def list_networks(self, site_id: UUID | str) -> list[Network]:
+        site_id = UUID(str(site_id))
+        return self._collect(f"sites/{site_id}/networks", Page[Network])
