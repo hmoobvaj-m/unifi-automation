@@ -103,3 +103,78 @@ def test_bad_page(settings: Settings, case: str) -> None:
         pytest.raises(ControllerResponseError),
     ):
         client.list_sites()
+
+
+def network_row(index: int) -> dict[str, object]:
+    return {
+        "id": str(UUID(int=index + 1)),
+        "name": f"Demo {index}",
+        "enabled": True,
+        "default": index == 0,
+        "management": "DEMO",
+        "metadata": {"origin": "TEST"},
+        "vlanId": index + 1,
+    }
+
+
+def test_network_pages(settings: Settings) -> None:
+    site = UUID(int=9999)
+    offsets: list[int] = []
+
+    def handle(request: httpx.Request) -> httpx.Response:
+        assert request.method == "GET"
+        assert (
+            request.url.path == f"/proxy/network/integration/v1/sites/{site}/networks"
+        )
+        offset = int(request.url.params["offset"])
+        assert offset == 25 * len(offsets)
+        offsets.append(offset)
+
+        rows = [network_row(i) for i in range(offset, min(843, offset + 25))]
+
+        rows[0]["zoneId"] = str(UUID(int=9000))
+
+        payload = {
+            "offset": offset,
+            "count": len(rows),
+            "totalCount": 843,
+            "data": rows,
+        }
+
+        return httpx.Response(200, json=payload)
+
+    with UniFiClient(settings, transport=httpx.MockTransport(handle)) as client:
+        rows = client.list_networks(str(site))
+
+    assert len(rows) == 843 and len(offsets) == 34
+    assert rows[0].zone_id == UUID(int=9000) and rows[0].default
+    assert rows[1].zone_id is None and rows[-1].vlan_id == 843
+    assert "Demo" not in repr(rows[0])
+
+
+@pytest.mark.parametrize("case", ["count", "total", "duplicate", "vlan", "zone"])
+def test_invalid_networks(settings: Settings, case: str) -> None:
+    def handle(request: httpx.Request) -> httpx.Response:
+        offset = int(request.url.params["offset"])
+        row = network_row(0 if case == "duplicate" else offset)
+
+        if case == "vlan":
+            row["vlanId"] = "invalid"
+
+        if case == "zone":
+            row["zoneId"] = "invalid"
+
+        payload = {
+            "offset": offset,
+            "count": 2 if case == "count" else 1,
+            "totalCount": 3 if case == "total" and offset else 2,
+            "data": [row],
+        }
+
+        return httpx.Response(200, json=payload)
+
+    with (
+        UniFiClient(settings, transport=httpx.MockTransport(handle)) as client,
+        pytest.raises(ControllerResponseError),
+    ):
+        client.list_networks(UUID(int=1))
