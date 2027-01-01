@@ -1,4 +1,6 @@
 import re
+from ipaddress import IPv4Address
+from pathlib import Path
 
 from pydantic import AnyHttpUrl, Field, SecretStr, ValidationError, field_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
@@ -21,6 +23,20 @@ class Settings(BaseSettings):
     timeout: float = Field(default=30, gt=0, allow_inf_nan=False)
     verify_ssl: bool = True
     dry_run: bool = True
+    connect_ip: IPv4Address | None = Field(default=None, repr=False)
+    ca_bundle: Path | None = Field(default=None, repr=False)
+
+    @field_validator("connect_ip", "ca_bundle", mode="before")
+    @classmethod
+    def optional_value(cls, value: object) -> object:
+        return None if value == "" else value
+
+    @field_validator("verify_ssl")
+    @classmethod
+    def require_tls(cls, value: bool) -> bool:
+        if not value:
+            raise ValueError("TLS verification is required")
+        return value
 
     @field_validator("base_url", mode="before")
     @classmethod
