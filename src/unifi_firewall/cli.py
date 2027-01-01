@@ -10,6 +10,7 @@ from .analysis import analyze
 from .client import UniFiClient
 from .config import load_settings
 from .desired import compile_config
+from .reconcile import reconcile
 from .snapshot import Snapshot, collect_snapshot
 from .snapshot_audit import audit_snapshot
 
@@ -57,7 +58,7 @@ def main(argv: list[str] | None = None) -> int:
 
     parser.add_argument(
         "command",
-        choices=["inventory", "audit", "validate"],
+        choices=["inventory", "audit", "validate", "reconcile"],
     )
 
     parser.add_argument(
@@ -80,11 +81,11 @@ def main(argv: list[str] | None = None) -> int:
 
     args = parser.parse_args(argv)
 
-    if args.config is not None and args.command != "validate":
-        parser.error("--config requires validate")
+    if args.config is not None and args.command not in ("validate", "reconcile"):
+        parser.error("--config requires validate or reconcile")
 
-    if args.fail_on_review and args.command != "audit":
-        parser.error("--fail-on-review requires audit")
+    if args.fail_on_review and args.command not in ("audit", "reconcile"):
+        parser.error("--fail-on-review requires audit or reconcile")
 
     try:
         if args.command == "validate":
@@ -100,6 +101,11 @@ def main(argv: list[str] | None = None) -> int:
             }
 
         else:
+            desired = (
+                compile_config(args.config or Path("config"))
+                if args.command == "reconcile"
+                else None
+            )
             settings = load_settings()
 
             if not (settings.site_id and settings.verify_ssl and settings.dry_run):
@@ -111,9 +117,13 @@ def main(argv: list[str] | None = None) -> int:
                     settings.site_id,
                 )
 
-            data = report(
-                snapshot,
-                args.command == "audit",
+            data = (
+                reconcile(desired, snapshot)
+                if desired is not None
+                else report(
+                    snapshot,
+                    args.command == "audit",
+                )
             )
 
     except Exception as exc:
