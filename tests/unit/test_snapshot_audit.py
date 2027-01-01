@@ -1,10 +1,13 @@
+import json
 from dataclasses import replace
 from datetime import UTC, datetime
+from unittest.mock import patch
 from uuid import UUID
 
 import pytest
 
 from unifi_firewall.analysis import analyze
+from unifi_firewall.cli import main, report
 from unifi_firewall.client import Site
 from unifi_firewall.models.matching import PortList
 from unifi_firewall.models.network import Network
@@ -300,3 +303,70 @@ def test_coverage_and_lists() -> None:
     assert [f.kind for f in analyze(replace(t, policies=(y,)))] == [
         "no_enabled_policy"
     ] * 4
+
+
+def test_reports() -> None:
+    s = sample()
+
+    assert report(s, False)["inventory"]["policies"] == 1
+
+    assert report(s, True)["summary"] == {
+        "total": 3,
+        "info": 3,
+        "review": 0,
+    }
+
+    with pytest.raises(ValueError):
+        report(replace(s, orders=()), False)
+
+
+def test_cli(capsys: pytest.CaptureFixture[str]) -> None:
+    with (
+        patch("unifi_firewall.cli.load_settings") as load,
+        patch("unifi_firewall.cli.UniFiClient") as client,
+        patch("unifi_firewall.cli.collect_snapshot") as collect,
+    ):
+        load.return_value.dry_run = False
+
+        assert main(["audit"]) == 1
+
+        client.assert_not_called()
+
+        load.return_value.dry_run = True
+
+        collect.side_effect = RuntimeError("PRIVATE")
+
+        assert main(["audit"]) == 1
+
+        captured = capsys.readouterr()
+
+        assert not captured.out
+        assert "PRIVATE" not in captured.err
+
+        collect.side_effect = None
+        collect.return_value = sample()
+
+        assert main(["inventory"]) == 0
+
+        assert "INVENTORY" in capsys.readouterr().out
+
+        assert main(["audit", "--format", "json", "--fail-on-review"]) == 0
+
+        raw = capsys.readouterr().out
+
+        assert json.loads(raw) == report(sample(), True)
+
+        assert "Demo" not in raw
+        assert str(p) not in raw
+
+        with patch(
+            "unifi_firewall.cli.report",
+            return_value={"summary": {"review": 1}},
+        ):
+            assert main(["audit", "--fail-on-review"]) == 3
+            assert main(["audit"]) == 0
+
+        with pytest.raises(SystemExit) as err:
+            main(["inventory", "--fail-on-review"])
+
+        assert err.value.code == 2
