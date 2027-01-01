@@ -57,6 +57,8 @@ UNIFI_API_KEY=
 
 # TLS certificate verification
 UNIFI_VERIFY_SSL=true
+UNIFI_CONNECT_IP=
+UNIFI_CA_BUNDLE=
 
 # HTTP timeout in seconds
 UNIFI_TIMEOUT=30

@@ -12,6 +12,7 @@ from .exceptions import (
     ControllerError,
     ControllerResponseError,
 )
+from .tls import tls_context
 
 
 class Site(BaseModel, frozen=True):
@@ -29,14 +30,21 @@ class UniFiClient:
     def __init__(
         self, settings: Settings, *, transport: httpx.BaseTransport | None = None
     ) -> None:
+        origin = httpx.URL(str(settings.base_url))
+        target = origin
+        self._extensions: dict[str, str] = {}
+        if settings.connect_ip is not None:
+            target = origin.copy_with(host=str(settings.connect_ip))
+            self._extensions["sni_hostname"] = origin.raw_host.decode("ascii")
         self._http = httpx.Client(
-            base_url=f"{str(settings.base_url).rstrip('/')}/proxy/network/integration/v1/",
+            base_url=f"{str(target).rstrip('/')}/proxy/network/integration/v1/",
             headers={
                 "Accept": "application/json",
+                "Host": origin.netloc.decode("ascii"),
                 "X-API-Key": settings.api_key.get_secret_value(),
             },
             timeout=settings.timeout,
-            verify=settings.verify_ssl,
+            verify=tls_context(settings.ca_bundle),
             follow_redirects=False,
             trust_env=False,
             transport=transport,
@@ -59,7 +67,11 @@ class UniFiClient:
     def _page(self, offset: int) -> SitePage:
         error: ControllerError
         try:
-            response = self._http.get("sites", params={"offset": offset, "limit": 25})
+            response = self._http.get(
+                "sites",
+                params={"offset": offset, "limit": 25},
+                extensions=self._extensions,
+            )
         except httpx.TimeoutException:
             error = ControllerConnectionError("Controller timed out")
         except httpx.RequestError:
