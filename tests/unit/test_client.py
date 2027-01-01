@@ -178,3 +178,111 @@ def test_invalid_networks(settings: Settings, case: str) -> None:
         pytest.raises(ControllerResponseError),
     ):
         client.list_networks(UUID(int=1))
+
+
+def test_zone_pages(settings: Settings) -> None:
+    site = UUID(int=10)
+    member = UUID(int=20)
+    offsets: list[int] = []
+
+    def handle(request: httpx.Request) -> httpx.Response:
+        assert request.method == "GET"
+        assert request.url.path == (
+            f"/proxy/network/integration/v1/sites/{site}/firewall/zones"
+        )
+
+        offset = int(request.url.params["offset"])
+        offsets.append(offset)
+
+        rows: list[dict[str, object]] = [
+            {
+                "id": str(UUID(int=i + 1)),
+                "name": "Synthetic",
+            }
+            for i in range(offset, min(offset + 25, 26))
+        ]
+
+        if offset == 0:
+            rows[0]["networkIds"] = [str(member)]
+            rows[1]["networkIds"] = []
+            rows[2]["networkIds"] = None
+
+        return httpx.Response(
+            200,
+            json={
+                "data": rows,
+                "offset": offset,
+                "count": len(rows),
+                "totalCount": 26,
+            },
+        )
+
+    with UniFiClient(settings, transport=httpx.MockTransport(handle)) as client:
+        zones = client.list_firewall_zones(str(site))
+
+    assert offsets == [0, 25]
+    assert len(zones) == 26
+    assert zones[0].network_ids == (member,)
+    assert zones[1].network_ids == ()
+    assert zones[2].network_ids is None
+    assert zones[-1].network_ids is None
+    assert "Synthetic" not in repr(zones[0])
+    assert str(member) not in repr(zones[0])
+
+
+@pytest.mark.parametrize("members", [["bad"], [str(UUID(int=1))] * 2])
+def test_invalid_zone_members(settings: Settings, members: list[str]) -> None:
+    def handle(request: httpx.Request) -> httpx.Response:
+        row = {
+            "id": str(UUID(int=2)),
+            "name": "Synthetic",
+            "networkIds": members,
+        }
+
+        return httpx.Response(
+            200,
+            json={"data": [row], "offset": 0, "totalCount": 1},
+        )
+
+    with (
+        UniFiClient(settings, transport=httpx.MockTransport(handle)) as client,
+        pytest.raises(ControllerResponseError),
+    ):
+        client.list_firewall_zones(UUID(int=10))
+
+
+def test_zone_resources(settings: Settings) -> None:
+    site = UUID(int=123)
+
+    base = f"/proxy/network/integration/v1/sites/{site}/"
+
+    data = {
+        "wans": [1, 2],
+        "vpn/servers": [3],
+        "vpn/site-to-site-tunnels": [],
+    }
+
+    def handle(request: httpx.Request) -> httpx.Response:
+        assert request.method == "GET"
+        assert request.url.path.startswith(base)
+
+        ids = data[request.url.path.removeprefix(base)]
+        offset = int(request.url.params["offset"])
+
+        rows = [{"id": str(UUID(int=i))} for i in ids[offset : offset + 1]]
+
+        return httpx.Response(
+            200,
+            json={
+                "offset": offset,
+                "totalCount": len(ids),
+                "data": rows,
+            },
+        )
+
+    with UniFiClient(settings, transport=httpx.MockTransport(handle)) as client:
+        assert client.zone_resource_ids(str(site)) == {
+            "wan": {UUID(int=1), UUID(int=2)},
+            "vpn_server": {UUID(int=3)},
+            "tunnel": set(),
+        }
