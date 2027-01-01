@@ -58,7 +58,7 @@ def main(argv: list[str] | None = None) -> int:
 
     parser.add_argument(
         "command",
-        choices=["inventory", "audit", "validate", "reconcile"],
+        choices=["inventory", "audit", "validate", "reconcile", "plan"],
     )
 
     parser.add_argument(
@@ -81,11 +81,15 @@ def main(argv: list[str] | None = None) -> int:
 
     args = parser.parse_args(argv)
 
-    if args.config is not None and args.command not in ("validate", "reconcile"):
-        parser.error("--config requires validate or reconcile")
+    if args.config is not None and args.command not in (
+        "validate",
+        "reconcile",
+        "plan",
+    ):
+        parser.error("--config requires validate or reconcile or plan")
 
-    if args.fail_on_review and args.command not in ("audit", "reconcile"):
-        parser.error("--fail-on-review requires audit or reconcile")
+    if args.fail_on_review and args.command not in ("audit", "reconcile", "plan"):
+        parser.error("--fail-on-review requires audit or reconcile or plan")
 
     try:
         if args.command == "validate":
@@ -103,7 +107,7 @@ def main(argv: list[str] | None = None) -> int:
         else:
             desired = (
                 compile_config(args.config or Path("config"))
-                if args.command == "reconcile"
+                if args.command in ("reconcile", "plan")
                 else None
             )
             settings = load_settings()
@@ -118,7 +122,7 @@ def main(argv: list[str] | None = None) -> int:
                 )
 
             data = (
-                reconcile(desired, snapshot)
+                reconcile(desired, snapshot, preview=args.command == "plan")
                 if desired is not None
                 else report(
                     snapshot,
