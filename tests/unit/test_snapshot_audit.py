@@ -444,6 +444,18 @@ def test_reconcile() -> None:
 
         data = cfg.model_copy(update={"rules": (rule,)})
 
+        result = reconcile(
+            data,
+            snap,
+            preview=True,
+        )
+
+        assert result["rule_0001"][kind] == 1
+
+        assert result["plan"]["writes"] == result["plan"]["deletes"] == 0
+
+        assert "Demo" not in json.dumps(result)
+
         assert (
             reconcile(
                 data,
@@ -504,3 +516,77 @@ def test_reconcile() -> None:
         ),
         "unsupported",
     )
+
+    taken = y.model_copy(
+        update={
+            "id": UUID(int=90),
+            "index": 2,
+            "name": "Taken",
+        }
+    )
+
+    order = good.orders[0][1].model_copy(update={"before": (y.id, taken.id)})
+
+    two = replace(
+        good,
+        policies=(y, taken),
+        orders=(((a, b), order),),
+    )
+
+    check(
+        row.model_copy(update={"name": "Taken"}),
+        two,
+        "collision",
+    )
+
+    first = row.model_copy(
+        update={
+            "adopt_id": str(taken.id),
+            "name": "Taken",
+        }
+    )
+
+    second = row.model_copy(update={"order": 2})
+
+    data = cfg.model_copy(
+        update={
+            "rules": (
+                Rule(
+                    policy=first,
+                    settings=t,
+                ),
+                Rule(
+                    policy=second,
+                    settings=Template(
+                        name="Deny",
+                        action="BLOCK",
+                    ),
+                ),
+            )
+        }
+    )
+
+    result = reconcile(
+        data,
+        two,
+        preview=True,
+    )
+
+    assert result["rule_0002"]["relative_order"] == 1
+    assert result["rule_0002"]["action"] == 1
+    assert result["plan"]["updates"] == 1
+    assert result["plan"]["blocked"] == 0
+
+    with (
+        patch("unifi_firewall.cli.load_settings"),
+        patch("unifi_firewall.cli.UniFiClient"),
+        patch(
+            "unifi_firewall.cli.collect_snapshot",
+            return_value=two,
+        ),
+        patch(
+            "unifi_firewall.cli.compile_config",
+            return_value=data,
+        ),
+    ):
+        assert main(["plan", "--format", "json", "--fail-on-review"]) == 3

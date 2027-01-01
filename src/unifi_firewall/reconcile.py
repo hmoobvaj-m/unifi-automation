@@ -11,6 +11,8 @@ from .snapshot_audit import audit_snapshot
 def reconcile(
     cfg: Desired,
     s: Snapshot,
+    *,
+    preview: bool = False,
 ) -> dict[str, dict[str, int]]:
     if audit_snapshot(s):
         raise ValueError("Inconsistent snapshot")
@@ -58,7 +60,28 @@ def reconcile(
 
     last: dict[tuple[str, str, str], int] = {}
 
-    for rule in cfg.rules:
+    entries: dict[str, dict[str, int]] = {}
+
+    def record(
+        number: int,
+        status: str,
+        fields: tuple[str, ...] = (),
+    ) -> None:
+        counts[status] += 1
+
+        action = {
+            "missing": "create_candidate",
+            "changed": "update_candidate",
+            "matching": "unchanged",
+        }.get(status, "blocked")
+
+        entries[f"rule_{number:04d}"] = {
+            action: 1,
+            status: 1,
+            **dict.fromkeys(fields, 1),
+        }
+
+    for number, rule in enumerate(cfg.rules, 1):
         p, t = rule.policy, rule.settings
 
         src, dst = zones[p.source], zones[p.destination]
@@ -70,22 +93,26 @@ def reconcile(
         } - {None}
 
         if len(src) != 1 or len(dst) != 1 or not required.issubset(lists):
-            counts["unresolved"] += 1
+            record(number, "unresolved")
             continue
 
         if p.adopt_id is None:
-            counts["collision" if p.name in names else "missing"] += 1
+            record(number, "collision" if p.name in names else "missing")
             continue
 
         uid = UUID(p.adopt_id)
 
         if uid not in users:
-            counts["invalid_binding"] += 1
+            record(number, "invalid_binding")
             continue
 
         x = users[uid]
 
         bound.add(uid)
+
+        if any(other.name == p.name and other.id != uid for other in s.policies):
+            record(number, "collision")
+            continue
 
         side, index = positions[uid]
 
@@ -145,7 +172,7 @@ def reconcile(
             or x.scope.ip_version != "IPV4"
             or (proto is not None and proto != expected)
         ):
-            counts["unsupported"] += 1
+            record(number, "unsupported")
             continue
 
         actual = (
@@ -168,13 +195,42 @@ def reconcile(
             expected,
         )
 
-        counts[
-            "changed" if misplaced or inversion or actual != target else "matching"
-        ] += 1
+        labels = (
+            "name",
+            "enabled",
+            "action",
+            "logging",
+            "source_filter",
+            "destination_filter",
+            "protocol",
+        )
+
+        fields = tuple(
+            k
+            for k, a, b in zip(
+                labels,
+                actual,
+                target,
+                strict=True,
+            )
+            if a != b
+        )
+
+        if misplaced:
+            fields += ("placement",)
+
+        if inversion:
+            fields += ("relative_order",)
+
+        record(
+            number,
+            "changed" if fields else "matching",
+            fields,
+        )
 
     review = sum(counts.values()) - counts["matching"]
 
-    return {
+    result = {
         "summary": {
             "desired": len(cfg.rules),
             "review": review,
@@ -184,3 +240,18 @@ def reconcile(
         },
         "comparison": dict(counts),
     }
+
+    if preview:
+        blocked = review - counts["changed"] - counts["missing"]
+
+        result["plan"] = {
+            "creates": counts["missing"],
+            "updates": counts["changed"],
+            "blocked": blocked,
+            "deletes": 0,
+            "writes": 0,
+        }
+
+        result.update(entries)
+
+    return result
