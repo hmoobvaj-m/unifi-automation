@@ -2,7 +2,11 @@ from dataclasses import replace
 from datetime import UTC, datetime
 from uuid import UUID
 
+import pytest
+
+from unifi_firewall.analysis import analyze
 from unifi_firewall.client import Site
+from unifi_firewall.models.matching import PortList
 from unifi_firewall.models.network import Network
 from unifi_firewall.models.policy import FirewallPolicy
 from unifi_firewall.models.zone import FirewallZone
@@ -171,3 +175,128 @@ def test_system_only() -> None:
         )
         == {}
     )
+
+
+def test_analysis() -> None:
+    s = sample()
+
+    with pytest.raises(ValueError):
+        analyze(replace(s, orders=()))
+
+    x = s.policies[0]
+
+    y = x.model_copy(update={"id": UUID(int=100), "index": 2})
+
+    order = s.orders[0][1].model_copy(update={"before": (x.id, y.id)})
+
+    pair = replace(
+        s,
+        policies=(x, y),
+        orders=(((a, b), order),),
+    )
+
+    def kinds(t: Snapshot) -> list[str]:
+        return [f.kind for f in analyze(t) if f.severity == "review"]
+
+    assert kinds(pair) == [
+        "duplicate_user",
+        "shadow",
+        "redundancy",
+    ]
+
+    block = y.model_copy(
+        update={"action": y.action.model_copy(update={"type": "BLOCK"})}
+    )
+
+    assert kinds(replace(pair, policies=(x, block))) == ["conflict", "shadow"]
+
+    assert (
+        kinds(
+            replace(
+                pair,
+                policies=(
+                    x,
+                    y.model_copy(update={"enabled": False}),
+                ),
+            )
+        )
+        == []
+    )
+
+    broad = block.model_copy(
+        update={
+            "source": x.source.model_copy(
+                update={
+                    "filters": None,
+                    "traffic_filter": None,
+                }
+            )
+        }
+    )
+
+    assert kinds(replace(pair, policies=(x, broad))) == ["conflict"]
+
+    assert kinds(
+        replace(
+            pair,
+            policies=(
+                x,
+                y.model_copy(update={"states": ("NEW",)}),
+            ),
+        )
+    ) == ["shadow", "redundancy"]
+
+    system = tuple(
+        r.model_copy(
+            update={
+                "metadata": r.metadata.model_copy(update={"origin": "SYSTEM_DEFINED"})
+            }
+        )
+        for r in (x, y)
+    )
+
+    findings = analyze(replace(s, policies=system, orders=()))
+
+    assert findings[0].kind == "duplicate_system"
+    assert findings[0].severity == "info"
+    assert str(x.id) not in repr(findings)
+
+    assert kinds(replace(s, policies=(x, system[1]))) == ["duplicate_mixed_or_other"]
+
+
+def test_coverage_and_lists() -> None:
+    s = sample()
+
+    item = PortList(
+        id=UUID(int=30),
+        name="example",
+        type="PORTS",
+        items=(),
+    )
+
+    t = replace(s, lists=(item,))
+
+    assert [f.kind for f in analyze(t)] == ["unreferenced_list"] + [
+        "no_enabled_policy"
+    ] * 3
+
+    x = s.policies[0]
+
+    end = type(x.source).model_validate(
+        {
+            "zoneId": a,
+            "trafficFilter": {
+                "portFilter": {
+                    "type": "TRAFFIC_MATCHING_LIST",
+                    "trafficMatchingListId": item.id,
+                    "matchOpposite": False,
+                }
+            },
+        }
+    )
+
+    y = x.model_copy(update={"source": end, "enabled": False})
+
+    assert [f.kind for f in analyze(replace(t, policies=(y,)))] == [
+        "no_enabled_policy"
+    ] * 4
