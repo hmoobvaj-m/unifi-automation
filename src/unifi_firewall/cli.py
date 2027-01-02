@@ -148,6 +148,8 @@ def main(argv: list[str] | None = None) -> int:
             data = {
                 "validated": {
                     "zones": len(cfg.zones),
+                    "networks": len(cfg.networks),
+                    "members": sum(len(ref.items or []) for ref in cfg.lists),
                     "lists": len(cfg.lists),
                     "templates": len(cfg.templates),
                     "policies": len(cfg.rules),

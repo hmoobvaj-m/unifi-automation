@@ -1573,3 +1573,107 @@ def test_checkpoint_cli(
             )
 
         client.assert_not_called()
+
+
+def test_resource_inventory(tmp_path: Path) -> None:
+    from unifi_firewall.desired import compile_config
+
+    s = sample()
+
+    net = s.networks[0].model_copy(update={"vlan_id": 10})
+
+    ports = PortList.model_validate(
+        dict(
+            id=UUID(int=70),
+            name="Web",
+            type="PORTS",
+            items=[
+                dict(
+                    type="PORT_NUMBER",
+                    value=v,
+                )
+                for v in (80, 443)
+            ],
+        )
+    )
+
+    s = replace(
+        s,
+        networks=(net,),
+        lists=(ports,),
+        zones=(
+            s.zones[0],
+            s.zones[1].model_copy(update={"name": "Other"}),
+        ),
+    )
+
+    (tmp_path / "zones.yaml").write_text("zones: [Demo, Other]")
+
+    (tmp_path / "templates.yaml").write_text("templates: []")
+
+    folder = tmp_path / "policies"
+    folder.mkdir()
+
+    (folder / "a.yaml").write_text("policies: []")
+
+    group = tmp_path / "network-lists.yaml"
+    network = tmp_path / "networks.yaml"
+
+    group.write_text("network_lists: [{name: Web, kind: PORTS, items: [443, 80]}]")
+
+    with pytest.raises(
+        ValueError,
+        match="networks.yaml",
+    ):
+        compile_config(
+            tmp_path,
+            observed=s,
+        )
+
+    row = dict(
+        name="Demo",
+        zone="Demo",
+        vlan_id=10,
+        enabled=True,
+    )
+
+    network.write_text(json.dumps({"networks": [row]}))
+
+    with pytest.raises(
+        ValueError,
+        match="snapshot",
+    ):
+        compile_config(tmp_path)
+
+    assert (
+        compile_config(
+            tmp_path,
+            observed=s,
+        )
+        .networks[0]
+        .enabled
+    )
+
+    for items in (
+        ", items: [80]",
+        "",
+        ", items: [80, 443, 443]",
+    ):
+        group.write_text("network_lists: [{name: Web, kind: PORTS" + items + "}]")
+
+        with pytest.raises(ValueError):
+            compile_config(
+                tmp_path,
+                observed=s,
+            )
+
+    network.write_text(json.dumps({"networks": [dict(row, vlan_id=11)]}))
+
+    with pytest.raises(
+        ValueError,
+        match="Network declarations",
+    ):
+        compile_config(
+            tmp_path,
+            observed=s,
+        )
