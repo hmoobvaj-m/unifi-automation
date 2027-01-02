@@ -6,7 +6,7 @@ from pathlib import Path
 from typing import Annotated, Literal
 
 import yaml
-from pydantic import BaseModel, Field, field_validator
+from pydantic import BaseModel, Field, field_validator, model_validator
 
 from .models.traffic import Address, Apps, Device, Domains, Filter, Port, codec, rebuild
 
@@ -76,10 +76,16 @@ class Template(Model, frozen=True):
     states: list[Literal["NEW", "ESTABLISHED", "RELATED", "INVALID"]] | None = None
 
 
+type Label = Annotated[
+    str,
+    Field(pattern=r"^[^\r\n]*\S[^\r\n]*$"),
+]
+
+
 class Policy(Model, frozen=True):
-    name: Name
-    source: Name
-    destination: Name
+    name: Label
+    source: Label
+    destination: Label
     template: Name
     position: Literal["before", "after"]
     order: int = Field(ge=1)
@@ -92,6 +98,13 @@ class Policy(Model, frozen=True):
         | None
     ) = None
 
+    @model_validator(mode="after")
+    def check_name(self) -> "Policy":
+        if self.adopt_id is None and self.name != self.name.strip():
+            raise ValueError("New policy names must be trimmed")
+
+        return self
+
 
 class Reference(Model, frozen=True):
     name: Name
@@ -99,7 +112,7 @@ class Reference(Model, frozen=True):
 
 
 class Zones(Model, frozen=True):
-    zones: list[Name]
+    zones: list[Label]
 
 
 class Lists(Model, frozen=True):
@@ -164,11 +177,13 @@ def compile_config(root: Path) -> Desired:
     refs = {x.name: x.kind for x in lists}
     lookup = {t.name: t for t in templates}
 
+    unbound = {p.name for p in rows if p.adopt_id is None}
+
     for names in (
         zones,
         [x.name for x in lists],
         [t.name for t in templates],
-        [p.name for p in rows],
+        [p.name.strip() for p in rows if p.name.strip() in unbound],
         [p.adopt_id for p in rows if p.adopt_id is not None],
     ):
         if len(set(names)) != len(names):

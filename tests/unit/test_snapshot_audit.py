@@ -882,3 +882,84 @@ def test_filter_plan() -> None:
         )["comparison"]["unresolved"]
         == 1
     )
+
+
+def test_import_identity(tmp_path: Path) -> None:
+    from unifi_firewall.desired import compile_config
+
+    s = sample()
+
+    z = s.zones[1].model_copy(update={"name": " Gateway"})
+
+    x = s.policies[0]
+
+    x = x.model_copy(
+        update={
+            "name": " Demo",
+            "source": type(x.source).model_validate({"zoneId": a}),
+        }
+    )
+
+    y = x.model_copy(
+        update={
+            "id": UUID(int=99),
+            "index": 2,
+            "enabled": False,
+        }
+    )
+
+    order = s.orders[0][1].model_copy(update={"before": (x.id, y.id)})
+
+    snap = replace(
+        s,
+        zones=(s.zones[0], z),
+        policies=(x, y),
+        orders=(((a, b), order),),
+    )
+
+    (tmp_path / "zones.yaml").write_text('zones: [Demo, " Gateway"]')
+
+    (tmp_path / "templates.yaml").write_text("templates: [{name: Web, action: ALLOW}]")
+
+    (tmp_path / "network-lists.yaml").write_text("network_lists: []")
+
+    folder = tmp_path / "policies"
+    folder.mkdir()
+
+    path = folder / "rules.yaml"
+
+    rows = [
+        dict(
+            name=r.name,
+            source="Demo",
+            destination=z.name,
+            template="Web",
+            enabled=r.enabled,
+            order=r.index,
+            position="before",
+            adopt_id=str(r.id),
+        )
+        for r in (x, y)
+    ]
+
+    path.write_text(json.dumps({"policies": rows}))
+
+    cfg = compile_config(tmp_path)
+
+    assert (
+        reconcile(
+            cfg,
+            snap,
+        )["comparison"]["matching"]
+        == 2
+    )
+
+    for bad in (
+        dict(rows[1], adopt_id=None),
+        dict(rows[1], adopt_id=None, name="Demo"),
+        dict(rows[1], adopt_id=str(x.id)),
+    ):
+        path.write_text(json.dumps({"policies": [rows[0], bad]}))
+
+        with pytest.raises(ValueError):
+            compile_config(tmp_path)
