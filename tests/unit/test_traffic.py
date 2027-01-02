@@ -157,3 +157,44 @@ def test_source(tmp_path: Path) -> None:
 
     with pytest.raises(ValueError):
         compile_config(tmp_path)
+
+
+def test_custom_filters(tmp_path: Path) -> None:
+    from unifi_firewall.reconcile import render
+
+    (tmp_path / "zones.yaml").write_text("zones: [Lab, Demo]")
+
+    (tmp_path / "network-lists.yaml").write_text("network_lists: []")
+
+    (tmp_path / "policies").mkdir()
+
+    (tmp_path / "policies/r.yaml").write_text("policies: []")
+
+    path = tmp_path / "templates.yaml"
+
+    ip = (
+        "{type: IP_ADDRESS, ipAddressFilter: {type: IP_ADDRESSES,"
+        " matchOpposite: true, items: "
+        "[{type: IP_ADDRESS, value: 192.0.2.1}]}}"
+    )
+
+    def write(options: str) -> None:
+        path.write_text("templates: [{name: Demo, action: ALLOW, " + options + "}]")
+
+    write("source_filter: " + ip)
+
+    t = compile_config(tmp_path).templates[0]
+
+    assert (render(t.source_filter, None, None, {}) or {})["type"] == "IP_ADDRESS"
+
+    for bad in (
+        "source_filter: " + ip + ", source_list: Bad",
+        "source_filter: {type: DOMAIN, domainFilter: {type: DOMAINS,"
+        " domains: [example.org]}}",
+        "destination_filter: {type: PORT, portFilter: {type: PORTS,"
+        " matchOpposite: false, items: [{type: PORT_NUMBER, value: 80}]}}",
+    ):
+        write(bad)
+
+        with pytest.raises(ValueError):
+            compile_config(tmp_path)
