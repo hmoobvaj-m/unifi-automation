@@ -963,3 +963,376 @@ def test_import_identity(tmp_path: Path) -> None:
 
         with pytest.raises(ValueError):
             compile_config(tmp_path)
+
+
+def test_yaml_rehearsal(tmp_path: Path) -> None:
+    from unifi_firewall.import_audit import rehearse_import
+
+    s = sample()
+
+    z = s.zones[1].model_copy(update={"name": " Gateway"})
+
+    x = s.policies[0]
+
+    endpoint = type(x.source)
+
+    port = {
+        "type": "PORT",
+        "portFilter": {
+            "type": "PORTS",
+            "matchOpposite": False,
+            "items": [
+                {
+                    "type": "PORT_NUMBER",
+                    "value": 443,
+                }
+            ],
+        },
+    }
+
+    x = x.model_copy(
+        update={
+            "name": " Demo",
+            "states": ("NEW",),
+            "source": endpoint.model_validate(
+                {
+                    "zoneId": a,
+                    "trafficFilter": port,
+                }
+            ),
+            "destination": endpoint.model_validate(
+                {
+                    "zoneId": b,
+                    "trafficFilter": port,
+                }
+            ),
+        }
+    )
+
+    def variant(
+        i: int,
+        proto: object,
+    ) -> FirewallPolicy:
+        return x.model_copy(
+            update={
+                "id": UUID(int=100 + i),
+                "index": i,
+                "scope": x.scope.model_copy(update={"protocol_filter": proto}),
+            }
+        )
+
+    y = variant(
+        2,
+        dict(
+            type="NAMED_PROTOCOL",
+            protocol={"name": "UDP"},
+            matchOpposite=False,
+        ),
+    )
+
+    u = variant(3, {"type": "OTHER"})
+
+    w = variant(4, None).model_copy(
+        update={
+            "source": endpoint.model_validate({"zoneId": a}),
+            "destination": s.policies[0].destination,
+            "states": None,
+        }
+    )
+
+    system = w.model_copy(
+        update={
+            "id": UUID(int=120),
+            "index": 5,
+            "metadata": w.metadata.model_copy(update={"origin": "SYSTEM_DEFINED"}),
+        }
+    )
+
+    order = s.orders[0][1].model_copy(
+        update={
+            "before": (
+                x.id,
+                y.id,
+                u.id,
+                w.id,
+            )
+        }
+    )
+
+    snap = replace(
+        s,
+        zones=(s.zones[0], z),
+        policies=(x, y, u, w, system),
+        orders=(((a, b), order),),
+    )
+
+    assert rehearse_import(snap, tmp_path) == dict(
+        desired=3,
+        matching=3,
+        review=0,
+        bound=3,
+        unmanaged=1,
+        excluded=1,
+        unknown_protocol=1,
+        ports_without_protocol=1,
+    )
+
+    with pytest.raises(
+        ValueError,
+        match="Inconsistent",
+    ):
+        rehearse_import(
+            replace(snap, orders=()),
+            tmp_path,
+        )
+
+    with (
+        patch(
+            "unifi_firewall.import_audit.reconcile",
+            return_value={"comparison": {"matching": 0}},
+        ),
+        pytest.raises(
+            ValueError,
+            match="mismatch",
+        ),
+    ):
+        rehearse_import(snap, tmp_path)
+
+    assert not list(tmp_path.iterdir())
+
+
+def test_observed_port_guard(tmp_path: Path) -> None:
+    from unifi_firewall.desired import compile_config
+
+    s = sample()
+    x = s.policies[0]
+
+    port = dict(
+        type="PORT",
+        portFilter=dict(
+            type="PORTS",
+            matchOpposite=False,
+            items=[
+                dict(
+                    type="PORT_NUMBER",
+                    value=443,
+                )
+            ],
+        ),
+    )
+
+    src = type(x.source).model_validate(
+        {
+            "zoneId": a,
+            "trafficFilter": port,
+        }
+    )
+
+    x = x.model_copy(update={"source": src})
+
+    snap = replace(
+        s,
+        policies=(x,),
+        zones=(
+            s.zones[0],
+            s.zones[1].model_copy(update={"name": "Gateway"}),
+        ),
+    )
+
+    (tmp_path / "zones.yaml").write_text("zones: [Demo, Gateway]")
+
+    (tmp_path / "network-lists.yaml").write_text("network_lists: []")
+
+    (tmp_path / "templates.yaml").write_text(
+        json.dumps(
+            {
+                "templates": [
+                    dict(
+                        name="Web",
+                        action="ALLOW",
+                        source_filter=port,
+                    )
+                ]
+            }
+        )
+    )
+
+    folder = tmp_path / "policies"
+    folder.mkdir()
+
+    path = folder / "rules.yaml"
+
+    row = dict(
+        name="Demo",
+        source="Demo",
+        destination="Gateway",
+        position="before",
+        order=1,
+        template="Web",
+        adopt_id=str(x.id),
+    )
+
+    path.write_text(json.dumps({"policies": [row]}))
+
+    with pytest.raises(
+        ValueError,
+        match="Explicit port",
+    ):
+        compile_config(tmp_path)
+
+    with pytest.raises(
+        ValueError,
+        match="Explicit port",
+    ):
+        compile_config(tmp_path, observed=s)
+
+    assert (
+        len(
+            compile_config(
+                tmp_path,
+                observed=snap,
+            ).rules
+        )
+        == 1
+    )
+
+    for rows in (
+        [],
+        [
+            row,
+            dict(
+                row,
+                name="New",
+                order=2,
+                adopt_id=None,
+            ),
+        ],
+    ):
+        path.write_text(json.dumps({"policies": rows}))
+
+        with pytest.raises(
+            ValueError,
+            match="Explicit port",
+        ):
+            compile_config(
+                tmp_path,
+                observed=snap,
+            )
+
+
+def test_observed_pair(tmp_path: Path) -> None:
+    from unifi_firewall.desired import compile_config
+    from unifi_firewall.import_audit import rehearse_import
+
+    s = sample()
+    x = s.policies[0]
+
+    raw = {
+        "type": "SYNTHETIC",
+        "group": {
+            "name": "TCP_UDP",
+        },
+    }
+
+    x = x.model_copy(
+        update={
+            "source": type(x.source).model_validate({"zoneId": a}),
+            "scope": x.scope.model_copy(update={"protocol_filter": raw}),
+        }
+    )
+
+    snap = replace(
+        s,
+        policies=(x,),
+        zones=(
+            s.zones[0],
+            s.zones[1].model_copy(update={"name": "Gateway"}),
+        ),
+    )
+
+    assert (
+        rehearse_import(
+            snap,
+            tmp_path,
+        )["matching"]
+        == 1
+    )
+
+    data = dict(
+        name="Pair",
+        action="ALLOW",
+        protocol="OBSERVED_TCP_UDP",
+        observed_filter=raw,
+    )
+
+    for bad in (
+        dict(data, protocol="ANY"),
+        dict(
+            data,
+            observed_filter=dict(
+                raw,
+                matchOpposite=True,
+            ),
+        ),
+    ):
+        with pytest.raises(ValueError):
+            Template.model_validate(bad)
+
+    (tmp_path / "zones.yaml").write_text("zones: [Demo, Gateway]")
+
+    (tmp_path / "network-lists.yaml").write_text("network_lists: []")
+
+    (tmp_path / "templates.yaml").write_text(json.dumps({"templates": [data]}))
+
+    folder = tmp_path / "policies"
+    folder.mkdir()
+
+    row = dict(
+        name="Demo",
+        source="Demo",
+        destination="Gateway",
+        position="before",
+        order=1,
+        template="Pair",
+        adopt_id=str(x.id),
+    )
+
+    path = folder / "rules.yaml"
+
+    path.write_text(json.dumps({"policies": [row]}))
+
+    with pytest.raises(
+        ValueError,
+        match="exact binding",
+    ):
+        compile_config(tmp_path)
+
+    cfg = compile_config(
+        tmp_path,
+        observed=snap,
+    )
+
+    assert (
+        reconcile(
+            cfg,
+            replace(
+                snap,
+                policies=s.policies,
+            ),
+            preview=True,
+        )["plan"]["blocked"]
+        == 1
+    )
+
+    del row["adopt_id"]
+
+    path.write_text(json.dumps({"policies": [row]}))
+
+    with pytest.raises(
+        ValueError,
+        match="exact binding",
+    ):
+        compile_config(
+            tmp_path,
+            observed=snap,
+        )
