@@ -123,6 +123,14 @@ def reconcile(
             lists,
         )
 
+        if t.observed_filter is not None and (
+            p.adopt_id is None
+            or UUID(p.adopt_id) not in users
+            or users[UUID(p.adopt_id)].scope.protocol_filter != t.observed_filter
+        ):
+            record(number, "unsupported")
+            continue
+
         if p.adopt_id is None:
             record(number, "collision" if p.name in names else "missing")
             continue
@@ -169,6 +177,8 @@ def reconcile(
         expected = (
             None
             if t.protocol == "ANY"
+            else t.observed_filter
+            if t.observed_filter is not None
             else {
                 "type": "NAMED_PROTOCOL",
                 "protocol": {"name": t.protocol},
@@ -192,7 +202,8 @@ def reconcile(
             )
             or x.states == ()
             or (
-                proto is not None
+                t.observed_filter is None
+                and proto is not None
                 and proto
                 not in [
                     {

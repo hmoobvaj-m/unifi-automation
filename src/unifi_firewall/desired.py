@@ -9,6 +9,7 @@ import yaml
 from pydantic import BaseModel, Field, field_validator, model_validator
 
 from .models.traffic import Address, Apps, Device, Domains, Filter, Port, codec, rebuild
+from .snapshot import Snapshot
 
 type Name = Annotated[
     str,
@@ -40,10 +41,47 @@ class Model(
     pass
 
 
+def observed_pair(
+    raw: dict[str, object] | None,
+) -> bool:
+    if (
+        not raw
+        or len(raw) != 2
+        or not isinstance(raw.get("type"), str)
+        or not raw["type"]
+    ):
+        return False
+
+    return any(k != "type" and v == {"name": "TCP_UDP"} for k, v in raw.items())
+
+
 class Template(Model, frozen=True):
     name: Name
     action: Literal["ALLOW", "BLOCK"]
-    protocol: Literal["ANY", "TCP", "UDP"] = "ANY"
+
+    protocol: Literal[
+        "ANY",
+        "TCP",
+        "UDP",
+        "OBSERVED_TCP_UDP",
+    ] = "ANY"
+
+    observed_filter: dict[str, object] | None = Field(
+        default=None,
+        repr=False,
+    )
+
+    @model_validator(mode="after")
+    def check_observed(self) -> "Template":
+        if self.protocol == "OBSERVED_TCP_UDP":
+            if not observed_pair(self.observed_filter):
+                raise ValueError("Invalid observed protocol")
+
+        elif self.observed_filter is not None:
+            raise ValueError("Unexpected observed protocol")
+
+        return self
+
     source_filter: Filter | None = Field(
         default=None,
         repr=False,
@@ -154,7 +192,21 @@ def read[T: Model](path: Path, schema: type[T]) -> T:
     return schema.model_validate(yaml.load(raw, Loader=Loader))
 
 
-def compile_config(root: Path) -> Desired:
+def compile_config(
+    root: Path,
+    *,
+    observed: Snapshot | None = None,
+) -> Desired:
+    # Only preserve exact observed selectors on an existing user policy.
+    existing = {
+        str(p.id): (
+            p.source.traffic_filter,
+            p.destination.traffic_filter,
+        )
+        for p in (() if observed is None else observed.policies)
+        if p.metadata.origin == "USER_DEFINED" and p.scope.protocol_filter is None
+    }
+
     zones = read(root / "zones.yaml", Zones).zones
 
     lists = read(
@@ -216,7 +268,24 @@ def compile_config(root: Path) -> Desired:
                 and selector.portFilter is not None
                 and t.protocol == "ANY"
             ):
-                raise ValueError("Explicit port requires TCP or UDP")
+                ids = [p.adopt_id for p in rows if p.template == t.name]
+
+                raw = t.model_dump(
+                    mode="json",
+                    by_alias=True,
+                    exclude_none=True,
+                )
+
+                pair = (
+                    raw.get("source_filter"),
+                    raw.get("destination_filter"),
+                )
+
+                if not ids or any(
+                    uid is None or existing.get(uid) != pair for uid in ids
+                ):
+                    raise ValueError("Explicit port requires TCP or UDP")
+
         if (t.return_traffic and t.action != "ALLOW") or (
             t.states is not None
             and (not t.states or len(set(t.states)) != len(t.states))
@@ -246,6 +315,12 @@ def compile_config(root: Path) -> Desired:
 
     seen: set[tuple[object, ...]] = set()
 
+    protocols = {
+        str(x.id): x.scope.protocol_filter
+        for x in (() if observed is None else observed.policies)
+        if x.metadata.origin == "USER_DEFINED"
+    }
+
     for p in rows:
         if not {p.source, p.destination} <= set(zones) or p.template not in lookup:
             raise ValueError("Unknown zone or template")
@@ -259,6 +334,11 @@ def compile_config(root: Path) -> Desired:
 
         t = lookup[p.template]
 
+        if t.observed_filter is not None and (
+            p.adopt_id is None or protocols.get(p.adopt_id) != t.observed_filter
+        ):
+            raise ValueError("Observed protocol requires exact binding")
+
         signature = (
             *key[:3],
             p.enabled,
@@ -266,6 +346,10 @@ def compile_config(root: Path) -> Desired:
             t.destination_filter,
             t.action,
             t.protocol,
+            json.dumps(
+                t.observed_filter,
+                sort_keys=True,
+            ),
             t.source_list,
             t.destination_list,
             t.source_ports,
