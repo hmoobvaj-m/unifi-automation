@@ -137,9 +137,16 @@ def draft_changes(
 
 
 def main(argv: list[str] | None = None) -> int:
+    raw = sys.argv[1:] if argv is None else argv
+
+    if raw[:1] in (["policy"], ["draft"]):
+        from .manage import run
+
+        return run(raw)
+
     parser = argparse.ArgumentParser(
         prog="unifi-firewall",
-        description="Read-only UniFi reports",
+        description="UniFi reports. See also policy --help and draft --help.",
     )
 
     parser.add_argument(
