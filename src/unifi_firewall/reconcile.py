@@ -4,6 +4,7 @@ from collections import Counter
 from uuid import UUID
 
 from .desired import Desired
+from .models.traffic import endpoint
 from .snapshot import Snapshot
 from .snapshot_audit import audit_snapshot
 
@@ -89,6 +90,7 @@ def reconcile(
         required = {
             t.source_list,
             t.destination_list,
+            t.source_ports,
             t.ports,
         } - {None}
 
@@ -137,22 +139,17 @@ def reconcile(
                 last.get(group, -1),
             )
 
-        def endpoint(
-            address: str | None,
-            port: str | None,
-        ) -> dict[str, object] | None:
-            return {
-                k: {
-                    "type": "TRAFFIC_MATCHING_LIST",
-                    "matchOpposite": False,
-                    "trafficMatchingListId": lists[v],
-                }
-                for k, v in (
-                    ("ipAddressFilter", address),
-                    ("portFilter", port),
-                )
-                if v is not None
-            } or None
+        source = endpoint(
+            t.source_list,
+            t.source_ports,
+            lists,
+        )
+
+        destination = endpoint(
+            t.destination_list,
+            t.ports,
+            lists,
+        )
 
         proto = x.scope.protocol_filter
 
@@ -169,8 +166,14 @@ def reconcile(
         if (
             x.scope.ip_version not in ("IPV4", "IPV4_AND_IPV6")
             or x.action.type not in ("ALLOW", "BLOCK")
-            or x.source.traffic_filter is not None
-            or x.destination.traffic_filter is not None
+            or (
+                x.source.traffic_filter is not None
+                and x.source.traffic_filter != source
+            )
+            or (
+                x.destination.traffic_filter is not None
+                and x.destination.traffic_filter != destination
+            )
             or not set(x.states or ()).issubset(
                 {"NEW", "ESTABLISHED", "RELATED", "INVALID"}
             )
@@ -214,8 +217,8 @@ def reconcile(
             t.ip_version,
             t.return_traffic,
             sorted(t.states or []),
-            endpoint(t.source_list, None),
-            endpoint(t.destination_list, t.ports),
+            source,
+            destination,
             expected,
         )
 
