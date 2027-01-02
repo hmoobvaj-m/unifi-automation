@@ -13,7 +13,7 @@ from .analysis import analyze
 from .checkpoint import restore
 from .client import UniFiClient
 from .config import load_settings
-from .desired import compile_config
+from .desired import Desired, compile_config
 from .reconcile import reconcile
 from .snapshot import Snapshot, collect_snapshot
 from .snapshot_audit import audit_snapshot
@@ -82,6 +82,60 @@ def offline(path: Path) -> Snapshot:
         )
 
 
+def draft_changes(
+    base: Desired,
+    draft: Desired,
+    s: Snapshot,
+) -> dict[str, int]:
+    summary = reconcile(
+        base,
+        s,
+    )["summary"]
+
+    if summary["review"] or summary["unmanaged"]:
+        raise ValueError("Baseline is not fully reconciled")
+
+    if (
+        base.zones,
+        base.networks,
+        base.lists,
+        base.templates,
+    ) != (
+        draft.zones,
+        draft.networks,
+        draft.lists,
+        draft.templates,
+    ):
+        raise ValueError("Only policy edits are allowed")
+
+    original = {r.policy.adopt_id: r.policy for r in base.rules}
+
+    current = {
+        r.policy.adopt_id: r.policy
+        for r in draft.rules
+        if r.policy.adopt_id is not None
+    }
+
+    if original.keys() != current.keys():
+        raise ValueError("Existing bindings must be preserved")
+
+    pairs = [(original[k], p) for k, p in current.items()]
+
+    return {
+        "created": len(draft.rules) - len(current),
+        "edited": sum(a != b for a, b in pairs),
+        "enabled": sum(not a.enabled and b.enabled for a, b in pairs),
+        "disabled": sum(a.enabled and not b.enabled for a, b in pairs),
+        "renamed": sum(a.name != b.name for a, b in pairs),
+        "retargeted": sum(
+            (a.source, a.destination) != (b.source, b.destination) for a, b in pairs
+        ),
+        "template_changed": sum(a.template != b.template for a, b in pairs),
+        "position_changed": sum(a.position != b.position for a, b in pairs),
+        "order_changed": sum(a.order != b.order for a, b in pairs),
+    }
+
+
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(
         prog="unifi-firewall",
@@ -117,7 +171,18 @@ def main(argv: list[str] | None = None) -> int:
         help="Use a private checkpoint without controller access",
     )
 
+    parser.add_argument(
+        "--baseline",
+        type=Path,
+        help="Compare a policy draft to a fully matched config",
+    )
+
     args = parser.parse_args(argv)
+
+    if args.baseline is not None and (
+        args.command != "plan" or args.checkpoint is None or args.config is None
+    ):
+        parser.error("--baseline requires plan, --config and --checkpoint")
 
     if args.checkpoint is not None and args.command not in (
         "validate",
@@ -168,6 +233,18 @@ def main(argv: list[str] | None = None) -> int:
                 preview=args.command == "plan",
             )
 
+            if args.baseline is not None:
+                base = compile_config(
+                    args.baseline,
+                    observed=observed,
+                )
+
+                data["draft"] = draft_changes(
+                    base,
+                    cfg,
+                    observed,
+                )
+
         else:
             desired = (
                 compile_config(args.config or Path("config"))
@@ -211,4 +288,9 @@ def main(argv: list[str] | None = None) -> int:
             for label, count in values.items():
                 print(f"  {label.replace('_', ' '):<28} {count:>6}")
 
-    return 3 if args.fail_on_review and data["summary"]["review"] else 0
+    return (
+        3
+        if args.fail_on_review
+        and (data["summary"]["review"] or any(data.get("draft", {}).values()))
+        else 0
+    )

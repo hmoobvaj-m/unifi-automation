@@ -1677,3 +1677,141 @@ def test_resource_inventory(tmp_path: Path) -> None:
             tmp_path,
             observed=s,
         )
+
+
+def test_policy_draft(
+    tmp_path: Path,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    import shutil
+
+    from unifi_firewall.checkpoint import save
+    from unifi_firewall.cli import draft_changes
+    from unifi_firewall.desired import compile_config
+    from unifi_firewall.import_audit import save_candidate
+
+    s = sample()
+
+    x = s.policies[0]
+
+    x = x.model_copy(update={"source": type(x.source).model_validate({"zoneId": a})})
+
+    s = replace(
+        s,
+        policies=(x,),
+        zones=(
+            s.zones[0],
+            s.zones[1].model_copy(update={"name": "Gateway"}),
+        ),
+    )
+
+    cp = save(
+        s,
+        tmp_path / "private",
+    )
+
+    base = save_candidate(
+        s,
+        cp.parent,
+    )
+
+    draft = shutil.copytree(
+        base,
+        tmp_path / "draft",
+    )
+
+    cfg = compile_config(
+        base,
+        observed=s,
+    )
+
+    with pytest.raises(
+        ValueError,
+        match="fully reconciled",
+    ):
+        draft_changes(
+            cfg.model_copy(update={"rules": ()}),
+            cfg,
+            s,
+        )
+
+    for change in (
+        {"rules": ()},
+        {"templates": ()},
+    ):
+        with pytest.raises(ValueError):
+            draft_changes(
+                cfg,
+                cfg.model_copy(update=change),
+                s,
+            )
+
+    with pytest.raises(SystemExit):
+        main(
+            [
+                "plan",
+                "--baseline",
+                str(base),
+            ]
+        )
+
+    args = [
+        "plan",
+        "--baseline",
+        str(base),
+        "--config",
+        str(draft),
+        "--checkpoint",
+        str(cp),
+        "--format",
+        "json",
+        "--fail-on-review",
+    ]
+
+    with (
+        patch("unifi_firewall.cli.load_settings") as load,
+        patch("unifi_firewall.cli.UniFiClient") as client,
+    ):
+        load.return_value.site_id = str(s.site.id)
+
+        assert main(args) == 0
+
+        capsys.readouterr()
+
+        path = draft / "policies" / "imported.yaml"
+
+        row = cfg.rules[0].policy.model_dump()
+
+        for change, key in [
+            ({"order": 2}, "order_changed"),
+            ({"enabled": False}, "disabled"),
+            ({"name": "Updated"}, "renamed"),
+            ({"position": "after"}, "position_changed"),
+        ]:
+            path.write_text(json.dumps({"policies": [{**row, **change}]}))
+
+            assert main(args) == 3
+
+            assert json.loads(capsys.readouterr().out)["draft"][key] == 1
+
+        new = dict(
+            row,
+            name="New",
+            adopt_id=None,
+            enabled=False,
+            order=2,
+        )
+
+        path.write_text(json.dumps({"policies": [row, new]}))
+
+        assert main(args) == 3
+
+        out = json.loads(capsys.readouterr().out)
+
+        assert out["draft"]["created"] == out["plan"]["creates"] == 1
+
+        path.write_text('{"policies":[]}')
+
+        assert main(args) == 1
+
+        client.assert_not_called()
