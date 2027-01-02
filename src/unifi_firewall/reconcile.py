@@ -160,17 +160,33 @@ def reconcile(
             None
             if t.protocol == "ANY"
             else {
-                "type": "PROTOCOL",
+                "type": "NAMED_PROTOCOL",
                 "protocol": {"name": t.protocol},
                 "matchOpposite": False,
             }
         )
 
         if (
-            x.states is not None
-            or x.action.allow_return_traffic
-            or x.scope.ip_version != "IPV4"
-            or (proto is not None and proto != expected)
+            x.scope.ip_version not in ("IPV4", "IPV4_AND_IPV6")
+            or x.action.type not in ("ALLOW", "BLOCK")
+            or x.source.traffic_filter is not None
+            or x.destination.traffic_filter is not None
+            or not set(x.states or ()).issubset(
+                {"NEW", "ESTABLISHED", "RELATED", "INVALID"}
+            )
+            or x.states == ()
+            or (
+                proto is not None
+                and proto
+                not in [
+                    {
+                        "type": "NAMED_PROTOCOL",
+                        "protocol": {"name": name},
+                        "matchOpposite": False,
+                    }
+                    for name in ("TCP", "UDP")
+                ]
+            )
         ):
             record(number, "unsupported")
             continue
@@ -180,6 +196,10 @@ def reconcile(
             x.enabled,
             x.action.type,
             x.logging_enabled,
+            x.report_flow_enabled,
+            x.scope.ip_version,
+            bool(x.action.allow_return_traffic),
+            sorted(x.states or ()),
             x.source.traffic_filter,
             x.destination.traffic_filter,
             proto,
@@ -190,6 +210,10 @@ def reconcile(
             p.enabled,
             t.action,
             t.logging,
+            t.report_flow,
+            t.ip_version,
+            t.return_traffic,
+            sorted(t.states or []),
             endpoint(t.source_list, None),
             endpoint(t.destination_list, t.ports),
             expected,
@@ -200,6 +224,10 @@ def reconcile(
             "enabled",
             "action",
             "logging",
+            "report_flow",
+            "ip_version",
+            "return_traffic",
+            "states",
             "source_filter",
             "destination_filter",
             "protocol",

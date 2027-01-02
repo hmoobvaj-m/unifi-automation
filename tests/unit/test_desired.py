@@ -90,3 +90,13 @@ def test_validate(
 
         with pytest.raises(ValueError):
             compile_config(root)
+
+    for extra in (
+        "states: []",
+        "states: [NEW, NEW]",
+        "return_traffic: true",
+    ):
+        templates.write_text("templates: [{name: Test, action: BLOCK, " + extra + "}]")
+
+        with pytest.raises(ValueError):
+            compile_config(root)
