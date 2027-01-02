@@ -36,7 +36,7 @@ def reconcile(
 
     users = {x.id: x for x in s.policies if x.metadata.origin == "USER_DEFINED"}
 
-    names = {x.name for x in s.policies}
+    names = {x.name.strip() for x in s.policies}
 
     zones = {name: [z.id for z in s.zones if z.name == name] for name in cfg.zones}
 
@@ -137,7 +137,7 @@ def reconcile(
 
         bound.add(uid)
 
-        if any(other.name == p.name and other.id != uid for other in s.policies):
+        if p.name != x.name and (p.name != p.name.strip() or p.name in names):
             record(number, "collision")
             continue
 

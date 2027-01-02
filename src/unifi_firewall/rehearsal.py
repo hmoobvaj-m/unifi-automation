@@ -41,7 +41,7 @@ def prepare(
 
         pair = {p.source, p.destination}
 
-        if not pair <= allowed or set(map(str.casefold, pair)) & {
+        if not pair <= allowed or {name.strip().casefold() for name in pair} & {
             "management",
             "administration",
             "gateway",
