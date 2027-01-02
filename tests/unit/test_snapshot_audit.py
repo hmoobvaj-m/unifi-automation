@@ -1,6 +1,7 @@
 import json
 from dataclasses import replace
 from datetime import UTC, datetime
+from pathlib import Path
 from unittest.mock import patch
 from uuid import UUID
 
@@ -707,3 +708,73 @@ def test_reconcile() -> None:
             ip_version="IPV4_AND_IPV6",
         ),
     )
+
+
+def test_checkpoint(tmp_path: Path) -> None:
+    from unittest.mock import MagicMock
+
+    from unifi_firewall.checkpoint import codec, restore, save
+
+    s = sample()
+
+    folder = tmp_path / "private"
+
+    path = save(s, folder)
+
+    data = path.read_bytes()
+
+    copy = restore(
+        data,
+        s.site.id,
+    )
+
+    assert codec.dump_json(
+        copy,
+        by_alias=True,
+    ) == codec.dump_json(
+        s,
+        by_alias=True,
+    )
+
+    assert not path.stat().st_mode & 0o077
+
+    assert save(s, folder) != path
+
+    for bad in (
+        data + b"!",
+        data.replace(b"UF-1", b"UF-2"),
+        b"bad",
+    ):
+        with pytest.raises(ValueError):
+            restore(bad, s.site.id)
+
+    with pytest.raises(ValueError):
+        restore(
+            data,
+            UUID(int=99),
+        )
+
+    with pytest.raises(ValueError):
+        save(
+            replace(s, orders=()),
+            folder,
+        )
+
+    fake = MagicMock()
+
+    fake.fileno.return_value = 0
+    fake.read.return_value = b"bad"
+
+    with (
+        patch("unifi_firewall.checkpoint.NamedTemporaryFile") as temp,
+        patch("unifi_firewall.checkpoint.os.fsync"),
+    ):
+        temp.return_value.__enter__.return_value = fake
+
+        with pytest.raises(OSError):
+            save(s, folder)
+
+    folder.chmod(0o755)
+
+    with pytest.raises(PermissionError):
+        save(s, folder)
