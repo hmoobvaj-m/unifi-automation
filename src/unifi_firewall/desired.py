@@ -43,6 +43,7 @@ class Template(Model, frozen=True):
     protocol: Literal["ANY", "TCP", "UDP"] = "ANY"
     source_list: Name | None = None
     destination_list: Name | None = None
+    source_ports: Name | None = None
     ports: Name | None = None
     logging: bool = False
     report_flow: bool = True
@@ -162,6 +163,11 @@ def compile_config(root: Path) -> Desired:
             if ref is not None and refs.get(ref) != "IPV4_ADDRESSES":
                 raise ValueError("Invalid address reference")
 
+        if t.source_ports is not None and (
+            refs.get(t.source_ports) != "PORTS" or t.protocol == "ANY"
+        ):
+            raise ValueError("Invalid source ports")
+
         if t.ports is not None and (
             refs.get(t.ports) != "PORTS" or t.protocol == "ANY"
         ):
@@ -194,6 +200,7 @@ def compile_config(root: Path) -> Desired:
             t.protocol,
             t.source_list,
             t.destination_list,
+            t.source_ports,
             t.ports,
             t.logging,
             t.report_flow,
