@@ -4,7 +4,8 @@ from collections import Counter
 from uuid import UUID
 
 from .desired import Desired
-from .models.traffic import endpoint
+from .models.matching import ListReference
+from .models.traffic import Address, Filter, Net, Port, endpoint
 from .snapshot import Snapshot
 from .snapshot_audit import audit_snapshot
 
@@ -94,9 +95,33 @@ def reconcile(
             t.ports,
         } - {None}
 
+        if not all(
+            resolved(v, s)
+            for v in (
+                t.source_filter,
+                t.destination_filter,
+            )
+        ):
+            record(number, "unresolved")
+            continue
+
         if len(src) != 1 or len(dst) != 1 or not required.issubset(lists):
             record(number, "unresolved")
             continue
+
+        source = render(
+            t.source_filter,
+            t.source_list,
+            t.source_ports,
+            lists,
+        )
+
+        destination = render(
+            t.destination_filter,
+            t.destination_list,
+            t.ports,
+            lists,
+        )
 
         if p.adopt_id is None:
             record(number, "collision" if p.name in names else "missing")
@@ -138,18 +163,6 @@ def reconcile(
                 index,
                 last.get(group, -1),
             )
-
-        source = endpoint(
-            t.source_list,
-            t.source_ports,
-            lists,
-        )
-
-        destination = endpoint(
-            t.destination_list,
-            t.ports,
-            lists,
-        )
 
         proto = x.scope.protocol_filter
 
@@ -286,3 +299,48 @@ def reconcile(
         result.update(entries)
 
     return result
+
+
+def render(
+    v: Filter | None,
+    address: str | None,
+    port: str | None,
+    lists: dict[str, str],
+) -> dict[str, object] | None:
+    if v is None:
+        return endpoint(
+            address,
+            port,
+            lists,
+        )
+
+    return v.model_dump(
+        mode="json",
+        by_alias=True,
+        exclude_none=True,
+    )
+
+
+def resolved(
+    v: Filter | None,
+    s: Snapshot,
+) -> bool:
+    if isinstance(v, Net):
+        return set(v.networkFilter.networkIds) <= {n.id for n in s.networks}
+
+    kinds = {x.id: x.type for x in s.lists}
+
+    for item, kind in (
+        (
+            v.ipAddressFilter if isinstance(v, Address) else None,
+            "IPV4_ADDRESSES",
+        ),
+        (
+            v.portFilter if isinstance(v, (Address, Port)) else None,
+            "PORTS",
+        ),
+    ):
+        if isinstance(item, ListReference) and kinds.get(item.list_id) != kind:
+            return False
+
+    return True

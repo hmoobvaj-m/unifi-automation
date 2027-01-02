@@ -778,3 +778,107 @@ def test_checkpoint(tmp_path: Path) -> None:
 
     with pytest.raises(PermissionError):
         save(s, folder)
+
+
+def test_filter_plan() -> None:
+    from unifi_firewall.rehearsal import prepare
+
+    s = sample()
+
+    z = s.zones[1].model_copy(update={"name": "Target"})
+
+    x = s.policies[0]
+
+    raw = {
+        "type": "NETWORK",
+        "networkFilter": {
+            "networkIds": [str(n)],
+            "matchOpposite": False,
+        },
+    }
+
+    y = x.model_copy(
+        update={
+            "source": type(x.source).model_validate(
+                {
+                    "zoneId": a,
+                    "trafficFilter": raw,
+                }
+            )
+        }
+    )
+
+    snap = replace(
+        s,
+        zones=(s.zones[0], z),
+        policies=(y,),
+    )
+
+    row = Policy(
+        name="Demo",
+        source="Demo",
+        destination="Target",
+        position="before",
+        order=1,
+        template="Web",
+        adopt_id=str(p),
+    )
+
+    def make(v: object) -> Desired:
+        t = Template.model_validate(
+            {
+                "name": "Web",
+                "action": "ALLOW",
+                "source_filter": v,
+                "logging": True,
+            }
+        )
+
+        return Desired(
+            zones=("Demo", "Target"),
+            lists=(),
+            templates=(t,),
+            rules=(
+                Rule(
+                    policy=row,
+                    settings=t,
+                ),
+            ),
+        )
+
+    cfg = make(raw)
+
+    assert (
+        reconcile(
+            cfg,
+            snap,
+            preview=True,
+        )["rule_0001"]["logging"]
+        == 1
+    )
+
+    with pytest.raises(ValueError):
+        prepare(
+            cfg,
+            snap,
+            frozenset(cfg.zones),
+        )
+
+    missing = make(
+        {
+            "type": "PORT",
+            "portFilter": {
+                "type": "TRAFFIC_MATCHING_LIST",
+                "trafficMatchingListId": str(n),
+                "matchOpposite": False,
+            },
+        }
+    )
+
+    assert (
+        reconcile(
+            missing,
+            snap,
+        )["comparison"]["unresolved"]
+        == 1
+    )

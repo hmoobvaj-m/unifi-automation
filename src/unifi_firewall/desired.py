@@ -1,11 +1,14 @@
 """Compile local declarations without controller access."""
 
+import json
 from collections.abc import Hashable
 from pathlib import Path
 from typing import Annotated, Literal
 
 import yaml
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, field_validator
+
+from .models.traffic import Address, Apps, Device, Domains, Filter, Port, codec, rebuild
 
 type Name = Annotated[
     str,
@@ -41,6 +44,27 @@ class Template(Model, frozen=True):
     name: Name
     action: Literal["ALLOW", "BLOCK"]
     protocol: Literal["ANY", "TCP", "UDP"] = "ANY"
+    source_filter: Filter | None = Field(
+        default=None,
+        repr=False,
+    )
+
+    destination_filter: Filter | None = Field(
+        default=None,
+        repr=False,
+    )
+
+    @field_validator(
+        "source_filter",
+        "destination_filter",
+        mode="before",
+    )
+    @classmethod
+    def parse_filter(cls, value: object) -> Filter:
+        raw: dict[str, object] = json.loads(json.dumps(value))
+
+        return codec.validate_json(json.dumps(rebuild(raw)))
+
     source_list: Name | None = None
     destination_list: Name | None = None
     source_ports: Name | None = None
@@ -151,6 +175,33 @@ def compile_config(root: Path) -> Desired:
             raise ValueError("Duplicate name")
 
     for t in templates:
+        if isinstance(
+            t.source_filter,
+            (Apps, Domains),
+        ) or isinstance(t.destination_filter, Device):
+            raise ValueError("Unsupported filter direction")
+
+        for selector, address, port in (
+            (
+                t.source_filter,
+                t.source_list,
+                t.source_ports,
+            ),
+            (
+                t.destination_filter,
+                t.destination_list,
+                t.ports,
+            ),
+        ):
+            if selector is not None and (address or port):
+                raise ValueError("Conflicting filter declarations")
+
+            if (
+                isinstance(selector, (Address, Port))
+                and selector.portFilter is not None
+                and t.protocol == "ANY"
+            ):
+                raise ValueError("Explicit port requires TCP or UDP")
         if (t.return_traffic and t.action != "ALLOW") or (
             t.states is not None
             and (not t.states or len(set(t.states)) != len(t.states))
@@ -196,6 +247,8 @@ def compile_config(root: Path) -> Desired:
         signature = (
             *key[:3],
             p.enabled,
+            t.source_filter,
+            t.destination_filter,
             t.action,
             t.protocol,
             t.source_list,

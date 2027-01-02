@@ -49,6 +49,18 @@ def prepare(
         }:
             raise ValueError("Protected zone")
 
+        if any(
+            (
+                t.source_filter,
+                t.destination_filter,
+                t.source_list,
+                t.destination_list,
+                t.source_ports,
+                t.ports,
+            )
+        ):
+            raise ValueError("Filtered operation unavailable in rehearsal")
+
         if "create_candidate" in entry and not p.enabled:
             steps.append(
                 Operation(
