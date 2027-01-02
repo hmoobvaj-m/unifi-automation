@@ -148,6 +148,22 @@ class Reference(Model, frozen=True):
     name: Name
     kind: Literal["PORTS", "IPV4_ADDRESSES"]
 
+    items: list[str | int] | None = Field(
+        default=None,
+        repr=False,
+    )
+
+
+class NetworkSpec(Model, frozen=True):
+    name: Label
+    zone: Label
+    vlan_id: int = Field(ge=1, le=4094)
+    enabled: bool
+
+
+class Networks(Model, frozen=True):
+    networks: list[NetworkSpec]
+
 
 class Zones(Model, frozen=True):
     zones: list[Label]
@@ -175,6 +191,7 @@ class Desired(Model, frozen=True):
     lists: tuple[Reference, ...]
     templates: tuple[Template, ...]
     rules: tuple[Rule, ...]
+    networks: tuple[NetworkSpec, ...] = ()
 
 
 def read[T: Model](path: Path, schema: type[T]) -> T:
@@ -190,6 +207,77 @@ def read[T: Model](path: Path, schema: type[T]) -> T:
         raise ValueError("YAML aliases and anchors unsupported")
 
     return schema.model_validate(yaml.load(raw, Loader=Loader))
+
+
+def resource_rows(
+    s: Snapshot,
+) -> tuple[list[NetworkSpec], list[Reference]]:
+    zones = {str(z.id): z.name for z in s.zones}
+
+    nets = [
+        NetworkSpec.model_validate(
+            dict(
+                name=n.name,
+                zone=zones.get(str(n.zone_id)),
+                vlan_id=n.vlan_id,
+                enabled=n.enabled,
+            )
+        )
+        for n in sorted(
+            s.networks,
+            key=lambda n: n.name,
+        )
+    ]
+
+    refs = [
+        Reference.model_validate(
+            dict(
+                name=x.name,
+                kind=x.type,
+                items=[i.model_dump(mode="json")["value"] for i in x.items],
+            )
+        )
+        for x in sorted(
+            s.lists,
+            key=lambda x: x.name,
+        )
+    ]
+
+    return nets, refs
+
+
+def verify_resources(
+    nets: list[NetworkSpec],
+    refs: list[Reference],
+    zones: list[str],
+    observed: Snapshot | None,
+) -> None:
+    if observed is None:
+        raise ValueError("Resource verification requires a snapshot")
+
+    actual, groups = resource_rows(observed)
+
+    if (
+        len({n.name for n in nets}) != len(nets)
+        or not {n.zone for n in nets}.issubset(zones)
+        or sorted(nets, key=lambda n: n.name) != actual
+    ):
+        raise ValueError("Network declarations differ")
+
+    def signature(
+        r: Reference,
+    ) -> tuple[str, str, tuple[str, ...]]:
+        if r.items is None:
+            raise ValueError("Missing membership")
+
+        return (
+            r.name,
+            r.kind,
+            tuple(sorted(json.dumps(v) for v in r.items)),
+        )
+
+    if sorted(map(signature, refs)) != sorted(map(signature, groups)):
+        raise ValueError("Matching list declarations differ")
 
 
 def compile_config(
@@ -213,6 +301,26 @@ def compile_config(
         root / "network-lists.yaml",
         Lists,
     ).network_lists
+
+    path_networks = root / "networks.yaml"
+
+    nets: list[NetworkSpec] = []
+
+    if path_networks.exists():
+        nets = read(
+            path_networks,
+            Networks,
+        ).networks
+
+        verify_resources(
+            nets,
+            lists,
+            zones,
+            observed,
+        )
+
+    elif any(r.items is not None for r in lists):
+        raise ValueError("Membership requires networks.yaml")
 
     templates = read(
         root / "templates.yaml",
@@ -372,6 +480,7 @@ def compile_config(
         )
 
     return Desired(
+        networks=tuple(nets),
         zones=tuple(zones),
         lists=tuple(lists),
         templates=tuple(templates),
