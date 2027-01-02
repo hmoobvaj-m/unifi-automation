@@ -1439,3 +1439,137 @@ def test_save_candidate(
         match="Unsafe",
     ):
         save_candidate(snap, parent)
+
+
+def test_checkpoint_cli(
+    tmp_path: Path,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    from unifi_firewall.checkpoint import save
+    from unifi_firewall.import_audit import save_candidate
+
+    s = sample()
+    x = s.policies[0]
+
+    x = x.model_copy(
+        update={
+            "source": type(x.source).model_validate({"zoneId": a}),
+            "scope": x.scope.model_copy(
+                update={
+                    "protocol_filter": {
+                        "type": "SYNTHETIC",
+                        "group": {
+                            "name": "TCP_UDP",
+                        },
+                    }
+                }
+            ),
+        }
+    )
+
+    snap = replace(
+        s,
+        policies=(x,),
+        zones=(
+            s.zones[0],
+            s.zones[1].model_copy(update={"name": "Gateway"}),
+        ),
+    )
+
+    path = save(
+        snap,
+        tmp_path / "private",
+    )
+
+    folder = save_candidate(
+        snap,
+        path.parent,
+    )
+
+    args = [
+        "--config",
+        str(folder),
+        "--checkpoint",
+        str(path),
+        "--format",
+        "json",
+    ]
+
+    with (
+        patch("unifi_firewall.cli.load_settings") as load,
+        patch("unifi_firewall.cli.UniFiClient") as client,
+    ):
+        settings = load.return_value
+        settings.site_id = str(s.site.id)
+
+        for command in (
+            "validate",
+            "reconcile",
+            "plan",
+        ):
+            assert main([command, *args]) == 0
+
+            result = json.loads(capsys.readouterr().out)
+
+            if command == "validate":
+                assert result["validated"]["policies"] == 1
+
+            else:
+                assert result["comparison"]["matching"] == 1
+
+        assert not any(result["plan"].values())
+
+        changed = replace(
+            snap,
+            policies=(x.model_copy(update={"enabled": False}),),
+        )
+
+        drift = save(
+            changed,
+            path.parent,
+        )
+
+        assert (
+            main(
+                [
+                    "plan",
+                    *args,
+                    "--checkpoint",
+                    str(drift),
+                    "--fail-on-review",
+                ]
+            )
+            == 3
+        )
+
+        settings.dry_run = False
+
+        assert main(["validate", *args]) == 1
+
+        settings.dry_run = True
+        settings.site_id = str(UUID(int=42))
+
+        assert main(["plan", *args]) == 1
+
+        settings.site_id = str(s.site.id)
+
+        path.chmod(0o644)
+
+        assert main(["reconcile", *args]) == 1
+
+        path.chmod(0o600)
+
+        path.write_bytes(b"invalid")
+
+        assert main(["plan", *args]) == 1
+
+        with pytest.raises(SystemExit):
+            main(
+                [
+                    "inventory",
+                    "--checkpoint",
+                    str(path),
+                ]
+            )
+
+        client.assert_not_called()

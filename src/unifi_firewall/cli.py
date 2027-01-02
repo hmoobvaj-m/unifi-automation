@@ -2,11 +2,15 @@
 
 import argparse
 import json
+import os
+import stat
 import sys
 from collections import Counter
 from pathlib import Path
+from uuid import UUID
 
 from .analysis import analyze
+from .checkpoint import restore
 from .client import UniFiClient
 from .config import load_settings
 from .desired import compile_config
@@ -50,6 +54,34 @@ def report(s: Snapshot, audit: bool) -> dict[str, dict[str, int]]:
     }
 
 
+def offline(path: Path) -> Snapshot:
+    settings = load_settings()
+
+    if not (settings.site_id and settings.verify_ssl and settings.dry_run):
+        raise ValueError("Unsafe settings")
+
+    flags = os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK
+
+    with os.fdopen(
+        os.open(path, flags),
+        "rb",
+    ) as stream:
+        info = os.fstat(stream.fileno())
+
+        if (
+            not stat.S_ISREG(info.st_mode)
+            or info.st_uid != os.getuid()
+            or info.st_mode & 0o077
+            or info.st_nlink != 1
+        ):
+            raise PermissionError("Private checkpoint required")
+
+        return restore(
+            stream.read(),
+            UUID(settings.site_id),
+        )
+
+
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(
         prog="unifi-firewall",
@@ -79,7 +111,20 @@ def main(argv: list[str] | None = None) -> int:
         help="Directory for offline validation",
     )
 
+    parser.add_argument(
+        "--checkpoint",
+        type=Path,
+        help="Use a private checkpoint without controller access",
+    )
+
     args = parser.parse_args(argv)
+
+    if args.checkpoint is not None and args.command not in (
+        "validate",
+        "reconcile",
+        "plan",
+    ):
+        parser.error("--checkpoint requires validate, reconcile or plan")
 
     if args.config is not None and args.command not in (
         "validate",
@@ -92,8 +137,13 @@ def main(argv: list[str] | None = None) -> int:
         parser.error("--fail-on-review requires audit or reconcile or plan")
 
     try:
+        observed = offline(args.checkpoint) if args.checkpoint is not None else None
+
         if args.command == "validate":
-            cfg = compile_config(args.config or Path("config"))
+            cfg = compile_config(
+                args.config or Path("config"),
+                observed=observed,
+            )
 
             data = {
                 "validated": {
@@ -103,6 +153,18 @@ def main(argv: list[str] | None = None) -> int:
                     "policies": len(cfg.rules),
                 }
             }
+
+        elif observed is not None:
+            cfg = compile_config(
+                args.config or Path("config"),
+                observed=observed,
+            )
+
+            data = reconcile(
+                cfg,
+                observed,
+                preview=args.command == "plan",
+            )
 
         else:
             desired = (
