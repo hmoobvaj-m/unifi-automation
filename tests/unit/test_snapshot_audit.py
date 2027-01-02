@@ -1336,3 +1336,106 @@ def test_observed_pair(tmp_path: Path) -> None:
             tmp_path,
             observed=snap,
         )
+
+
+def test_save_candidate(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from unifi_firewall.desired import compile_config
+    from unifi_firewall.import_audit import save_candidate
+
+    s = sample()
+
+    z = s.zones[1].model_copy(update={"name": " Gateway"})
+
+    x = s.policies[0]
+
+    x = x.model_copy(
+        update={
+            "name": " Demo",
+            "source": type(x.source).model_validate({"zoneId": a}),
+        }
+    )
+
+    y = x.model_copy(
+        update={
+            "id": UUID(int=99),
+            "index": 2,
+            "enabled": False,
+        }
+    )
+
+    order = s.orders[0][1].model_copy(
+        update={
+            "before": (x.id, y.id),
+        }
+    )
+
+    snap = replace(
+        s,
+        zones=(s.zones[0], z),
+        policies=(x, y),
+        orders=(((a, b), order),),
+    )
+
+    monkeypatch.chdir(tmp_path)
+    parent = Path("imports")
+    parent.mkdir(mode=0o700)
+
+    before = set(parent.iterdir())
+
+    one = save_candidate(snap, parent)
+
+    assert set(parent.iterdir()) == before | {one}
+    two = save_candidate(snap, parent)
+
+    assert one != two
+
+    cfg = compile_config(
+        one,
+        observed=snap,
+    )
+
+    assert len(cfg.templates) == 1
+
+    assert [r.policy.enabled for r in cfg.rules] == [True, False]
+
+    for path in one.rglob("*.yaml"):
+        assert path.stat().st_mode & 0o777 == 0o600
+
+        assert path.read_bytes() == (two / path.relative_to(one)).read_bytes()
+
+    bad = y.model_copy(
+        update={
+            "scope": y.scope.model_copy(
+                update={
+                    "protocol_filter": {
+                        "type": "OTHER",
+                    }
+                }
+            )
+        }
+    )
+
+    with pytest.raises(
+        ValueError,
+        match="Incomplete",
+    ):
+        save_candidate(
+            replace(
+                snap,
+                policies=(x, bad),
+            ),
+            parent,
+        )
+
+    assert set(parent.iterdir()) == {one, two}
+
+    parent.chmod(0o755)
+
+    with pytest.raises(
+        ValueError,
+        match="Unsafe",
+    ):
+        save_candidate(snap, parent)

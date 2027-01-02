@@ -1,8 +1,12 @@
 """Offline YAML rehearsal for existing user policies."""
 
 import json
+import os
+import stat
+from hashlib import sha256
 from pathlib import Path
-from tempfile import TemporaryDirectory
+from shutil import rmtree
+from tempfile import TemporaryDirectory, mkdtemp
 
 import yaml
 
@@ -15,6 +19,49 @@ from .snapshot_audit import audit_snapshot
 def rehearse_import(
     s: Snapshot,
     parent: Path,
+) -> dict[str, int]:
+    with TemporaryDirectory(dir=parent) as folder:
+        return _write_import(s, Path(folder))
+
+
+def save_candidate(
+    s: Snapshot,
+    parent: Path,
+) -> Path:
+    """Keep a separate, complete, checkpoint-bound review copy."""
+
+    info = parent.lstat()
+
+    if (
+        not stat.S_ISDIR(info.st_mode)
+        or info.st_uid != os.getuid()
+        or info.st_mode & 0o077
+    ):
+        raise ValueError("Unsafe candidate directory")
+
+    root = Path(
+        mkdtemp(
+            prefix="candidate-",
+            dir=parent,
+        )
+    )
+
+    try:
+        report = _write_import(s, root)
+
+        if not report["matching"] or report["unmanaged"]:
+            raise ValueError("Incomplete import")
+
+        return parent / root.name
+
+    except BaseException:
+        rmtree(root)
+        raise
+
+
+def _write_import(
+    s: Snapshot,
+    root: Path,
 ) -> dict[str, int]:
     if audit_snapshot(s):
         raise ValueError("Inconsistent snapshot")
@@ -31,7 +78,7 @@ def rehearse_import(
         for i, uid in enumerate(ids, 1)
     }
 
-    templates: list[dict[str, object]] = []
+    templates: dict[str, dict[str, object]] = {}
     rows: list[dict[str, object]] = []
 
     unknown = ports = 0
@@ -68,10 +115,7 @@ def rehearse_import(
         if protocol == "ANY" and any("portFilter" in (v or {}) for v in (src, dst)):
             ports += 1
 
-        name = f"Imported-{len(rows) + 1:04d}"
-
         fields: dict[str, object] = dict(
-            name=name,
             protocol=protocol,
             action=p.action.type,
             ip_version=p.scope.ip_version,
@@ -92,7 +136,18 @@ def rehearse_import(
         if dst is not None:
             fields["destination_filter"] = dst
 
-        templates.append(fields)
+        key = json.dumps(
+            fields,
+            sort_keys=True,
+            separators=(",", ":"),
+        )
+
+        name = "Imported-" + sha256(key.encode()).hexdigest()[:16]
+
+        templates.setdefault(
+            key,
+            dict(name=name, **fields),
+        )
 
         side, index = positions[p.id]
 
@@ -109,45 +164,44 @@ def rehearse_import(
             )
         )
 
-    with TemporaryDirectory(dir=parent) as folder:
-        root = Path(folder)
+    (root / "policies").mkdir(mode=0o700)
 
-        (root / "policies").mkdir(mode=0o700)
+    for path, key, data in (
+        ("zones.yaml", "zones", list(zones.values())),
+        ("network-lists.yaml", "network_lists", []),
+        ("templates.yaml", "templates", list(templates.values())),
+        ("policies/imported.yaml", "policies", rows),
+    ):
+        with (root / path).open(
+            "x",
+            encoding="utf-8",
+        ) as stream:
+            os.fchmod(stream.fileno(), 0o600)
 
-        for path, key, data in (
-            ("zones.yaml", "zones", list(zones.values())),
-            ("network-lists.yaml", "network_lists", []),
-            ("templates.yaml", "templates", templates),
-            ("policies/imported.yaml", "policies", rows),
-        ):
-            with (root / path).open(
-                "x",
-                encoding="utf-8",
-            ) as stream:
-                yaml.safe_dump(
-                    json.loads(json.dumps({key: data})),
-                    stream,
-                    sort_keys=False,
-                )
+            yaml.safe_dump(
+                json.loads(json.dumps({key: data})),
+                stream,
+                sort_keys=False,
+            )
 
-        cfg = compile_config(root, observed=s)
+    cfg = compile_config(root, observed=s)
 
-        report = reconcile(
-            cfg,
-            s,
-            preview=True,
-        )
+    report = reconcile(
+        cfg,
+        s,
+        preview=True,
+    )
 
-        if (
-            report["comparison"]["matching"] != len(rows)
-            or report["summary"]["review"]
-            or any(report["plan"].values())
-        ):
-            raise ValueError("Import mismatch")
+    if (
+        report["comparison"]["matching"] != len(rows)
+        or report["summary"]["review"]
+        or any(report["plan"].values())
+    ):
+        raise ValueError("Import mismatch")
 
-        return dict(
-            report["summary"],
-            unknown_protocol=unknown,
-            ports_without_protocol=ports,
-            matching=len(rows),
-        )
+    return dict(
+        report["summary"],
+        unknown_protocol=unknown,
+        ports_without_protocol=ports,
+        matching=len(rows),
+    )
