@@ -45,6 +45,10 @@ class Template(Model, frozen=True):
     destination_list: Name | None = None
     ports: Name | None = None
     logging: bool = False
+    report_flow: bool = True
+    ip_version: Literal["IPV4", "IPV4_AND_IPV6"] = "IPV4"
+    return_traffic: bool = False
+    states: list[Literal["NEW", "ESTABLISHED", "RELATED", "INVALID"]] | None = None
 
 
 class Policy(Model, frozen=True):
@@ -146,6 +150,11 @@ def compile_config(root: Path) -> Desired:
             raise ValueError("Duplicate name")
 
     for t in templates:
+        if (t.return_traffic and t.action != "ALLOW") or (
+            t.states is not None
+            and (not t.states or len(set(t.states)) != len(t.states))
+        ):
+            raise ValueError("Invalid state or return traffic settings")
         for ref in (
             t.source_list,
             t.destination_list,
@@ -187,6 +196,10 @@ def compile_config(root: Path) -> Desired:
             t.destination_list,
             t.ports,
             t.logging,
+            t.report_flow,
+            t.ip_version,
+            t.return_traffic,
+            tuple(sorted(t.states or [])),
         )
 
         if key in ordered or signature in seen:

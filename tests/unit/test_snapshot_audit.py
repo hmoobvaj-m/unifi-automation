@@ -246,7 +246,7 @@ def test_analysis() -> None:
             pair,
             policies=(
                 x,
-                y.model_copy(update={"states": ("NEW",)}),
+                y.model_copy(update={"states": ("UNKNOWN",)}),
             ),
         )
     ) == ["shadow", "redundancy"]
@@ -512,7 +512,7 @@ def test_reconcile() -> None:
         row,
         replace(
             good,
-            policies=(y.model_copy(update={"states": ("NEW",)}),),
+            policies=(y.model_copy(update={"states": ("UNKNOWN",)}),),
         ),
         "unsupported",
     )
@@ -590,3 +590,120 @@ def test_reconcile() -> None:
         ),
     ):
         assert main(["plan", "--format", "json", "--fail-on-review"]) == 3
+
+    from unifi_firewall.rehearsal import prepare, simulate
+
+    allowed = frozenset(cfg.zones)
+
+    changed = Rule(
+        policy=row,
+        settings=Template(
+            name="Web",
+            action="ALLOW",
+            logging=True,
+        ),
+    )
+
+    new = Rule(
+        policy=row.model_copy(
+            update={
+                "name": "New",
+                "enabled": False,
+                "adopt_id": None,
+                "order": 2,
+            }
+        ),
+        settings=t,
+    )
+
+    batch = cfg.model_copy(update={"rules": (changed, new)})
+
+    plan = prepare(batch, good, allowed)
+
+    assert simulate(plan, good)["verified"] == 2
+
+    assert (
+        simulate(
+            plan,
+            good,
+            fail_at=2,
+        )["restored"]
+        == 1
+    )
+
+    assert not y.logging_enabled
+
+    assert not prepare(
+        cfg.model_copy(
+            update={
+                "rules": (
+                    Rule(
+                        policy=row,
+                        settings=t,
+                    ),
+                )
+            }
+        ),
+        good,
+        allowed,
+    ).steps
+
+    with pytest.raises(ValueError):
+        simulate(plan, two)
+
+    with pytest.raises(ValueError):
+        prepare(batch, good, frozenset())
+
+    with pytest.raises(ValueError):
+        prepare(data, two, allowed)
+
+    check(
+        row,
+        replace(
+            good,
+            policies=(y.model_copy(update={"states": ("NEW",)}),),
+        ),
+        "changed",
+    )
+
+    check(
+        row,
+        replace(
+            good,
+            policies=(y.model_copy(update={"report_flow_enabled": False}),),
+        ),
+        "changed",
+    )
+
+    assert (
+        simulate(
+            plan,
+            replace(good, seconds=99),
+        )["verified"]
+        == 2
+    )
+
+    scope = y.scope.model_copy(
+        update={
+            "ip_version": "IPV4_AND_IPV6",
+            "protocol_filter": {
+                "type": "NAMED_PROTOCOL",
+                "protocol": {"name": "TCP"},
+                "matchOpposite": False,
+            },
+        }
+    )
+
+    dual = y.model_copy(update={"scope": scope})
+
+    check(
+        row,
+        replace(good, policies=(dual,)),
+        "matching",
+        Template(
+            name="Web",
+            action="ALLOW",
+            protocol="TCP",
+            ip_version="IPV4_AND_IPV6",
+        ),
+    )
