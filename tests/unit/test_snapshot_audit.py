@@ -1815,3 +1815,123 @@ def test_policy_draft(
         assert main(args) == 1
 
         client.assert_not_called()
+
+
+def test_manage(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    import shutil
+
+    from unifi_firewall.checkpoint import save
+    from unifi_firewall.import_audit import save_candidate
+    from unifi_firewall.manage import (
+        base,
+        draft,
+        home,
+        require,
+    )
+
+    monkeypatch.chdir(tmp_path)
+
+    home.mkdir(
+        parents=True,
+        mode=0o700,
+    )
+
+    s = sample()
+
+    x = s.policies[0]
+
+    x = x.model_copy(update={"source": type(x.source).model_validate({"zoneId": a})})
+
+    s = replace(
+        s,
+        policies=(x,),
+        zones=(
+            s.zones[0],
+            s.zones[1].model_copy(update={"name": "Gateway"}),
+        ),
+    )
+
+    save(
+        s,
+        Path("backups/checkpoints"),
+    )
+
+    save_candidate(
+        s,
+        home,
+    ).rename(base)
+
+    shutil.copytree(base, draft)
+
+    with pytest.raises(ValueError):
+        require(False)
+
+    with (
+        patch("unifi_firewall.cli.load_settings") as load,
+        patch("unifi_firewall.cli.UniFiClient") as client,
+    ):
+        load.return_value.site_id = str(s.site.id)
+
+        assert main(["policy", "list", "--details"]) == 0
+
+        k = capsys.readouterr().out.split()[0]
+
+        assert main(["policy", "disable", k]) == 0
+
+        assert main(["draft", "review"]) == 0
+
+        token = capsys.readouterr().out.split()[-1]
+
+        assert main(["draft", "approve", token]) == 0
+
+        assert main(["policy", "enable", k]) == 0
+
+        assert main(["draft", "review"]) == 0
+
+        assert main(["policy", "move", k, "after", "1"]) == 0
+
+        assert main(["draft", "approve", token]) == 1
+
+        assert main(["policy", "edit", k, "name", "Changed"]) == 0
+
+        from unifi_firewall.desired import compile_config
+
+        template = compile_config(draft).rules[0].policy.template
+
+        assert (
+            main(
+                [
+                    "policy",
+                    "create",
+                    "New",
+                    "Demo",
+                    "Gateway",
+                    template,
+                    "before",
+                    "1",
+                ]
+            )
+            == 0
+        )
+
+        assert (
+            main(
+                [
+                    "policy",
+                    "create",
+                    "Next",
+                    "Demo",
+                    "Gateway",
+                    template,
+                    "before",
+                    "1",
+                ]
+            )
+            == 1
+        )
+
+        client.assert_not_called()
